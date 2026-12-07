@@ -4,6 +4,7 @@ import ThemeToggle from '@/components/ThemeToggle';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabase';
+import { ADMIN_PANEL_ROLES, canAccessRoute } from '@/lib/roles';
 import { Menu, X } from 'lucide-react';
 import styles from './layout.module.css';
 
@@ -11,42 +12,67 @@ export default function DashboardLayout({ children }) {
   const pathname = usePathname();
   const router = useRouter();
   const [loading, setLoading] = useState(true);
-    const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
   const [currentUser, setCurrentUser] = useState(null);
   const [showNotification, setShowNotification] = useState(false);
 
   useEffect(() => {
-    const checkAuth = async () => {
-      const isDemo = typeof window !== 'undefined' && localStorage.getItem('demo_login');
-      if (isDemo) {
-        setLoading(false);
-        return;
-      }
+    let active = true;
 
-      const { data: { session } } = await supabase.auth.getSession();
-      if (!session) {
-        router.push('/login');
-      } else {
+    const checkAuth = async () => {
+      try {
+        const { data: { user: authUser }, error: authErr } = await supabase.auth.getUser();
+        if (!active) return;
+
+        if (authErr || !authUser) {
+          setCurrentUser(null);
+          router.replace('/login');
+          return;
+        }
+
+        const { data: userData } = await supabase
+          .from('users')
+          .select('id, full_name, role')
+          .eq('id', authUser.id)
+          .single();
+
+        if (!active) return;
+
+        if (!userData || !ADMIN_PANEL_ROLES.includes(userData.role)) {
+          await supabase.auth.signOut();
+          setCurrentUser(null);
+          router.replace('/login');
+          return;
+        }
+
+        setCurrentUser(userData);
+        setShowNotification(userData.role === 'nazoratchi');
         setLoading(false);
-        const { data: user } = await supabase.from('users').select('id, full_name, role').eq('id', session.user.id).single();
-        if (user) {
-          setCurrentUser(user);
-          if (user.full_name?.includes('Guldona') || user.full_name?.includes('Dilnavoz')) {
-            setShowNotification(true);
-          }
+      } catch (err) {
+        console.error('Layout auth check error:', err);
+        if (active) {
+          setCurrentUser(null);
+          router.replace('/login');
         }
       }
     };
-    
+
     checkAuth();
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
-      if (event === 'SIGNED_OUT') {
-        router.push('/login');
+      if (!active) return;
+      if (event === 'SIGNED_OUT' || !session) {
+        setCurrentUser(null);
+        setShowNotification(false);
+        setLoading(true);
+        router.replace('/login');
       }
     });
 
-    return () => subscription.unsubscribe();
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
   }, [router]);
 
   // Sahifa o'zgarganda sidebar yopilsin
@@ -56,10 +82,10 @@ export default function DashboardLayout({ children }) {
 
   const getPageTitle = () => {
     const path = pathname.split('/')[1];
-    switch(path) {
+    switch (path) {
       case 'dashboard': return 'Bosh sahifa';
-      case 'students': return "Tinglovchilar";
-      case 'tutors': return "Nazoratchilar";
+      case 'students': return 'Tinglovchilar';
+      case 'tutors': return 'Nazoratchilar';
       case 'teachers': return "O'qituvchilar";
       case 'groups': return 'Guruhlar';
       case 'schedules': return 'Jadval';
@@ -75,8 +101,14 @@ export default function DashboardLayout({ children }) {
   };
 
   if (loading) {
-    return <div style={{ display: 'flex', height: '100vh', alignItems: 'center', justifyContent: 'center' }}>Yuklanmoqda...</div>;
+    return (
+      <div style={{ display: 'flex', height: '100vh', alignItems: 'center', justifyContent: 'center' }}>
+        Yuklanmoqda...
+      </div>
+    );
   }
+
+  const routeAllowed = canAccessRoute(currentUser?.role, pathname);
 
   return (
     <div className={styles.layout}>
@@ -108,11 +140,20 @@ export default function DashboardLayout({ children }) {
         {showNotification && (
           <div style={{ backgroundColor: '#ffedd5', color: '#9a3412', padding: '12px 20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', margin: '0 20px 20px', borderRadius: '8px', borderLeft: '4px solid #f97316' }}>
             <span><strong>Eslatma:</strong> O'zingizga tegishli guruh uchun bugungi davomatni web paneldan kiritishingiz mumkin!</span>
-            <button onClick={() => setShowNotification(false)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#9a3412' }}><X size={18}/></button>
+            <button onClick={() => setShowNotification(false)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#9a3412' }}><X size={18} /></button>
           </div>
         )}
         <div className={styles.content}>
-          {children}
+          {routeAllowed ? (
+            children
+          ) : (
+            <div style={{ padding: '3rem', textAlign: 'center' }}>
+              <h3>Kirish cheklangan</h3>
+              <p style={{ marginTop: '8px', color: 'var(--text-secondary)' }}>
+                Sizda ushbu sahifaga kirish huquqi yo'q.
+              </p>
+            </div>
+          )}
         </div>
       </main>
     </div>

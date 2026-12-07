@@ -1,9 +1,15 @@
+const path = require('path');
+require('dotenv').config({ path: path.resolve(__dirname, '../.env.local') });
 const { createClient } = require('@supabase/supabase-js');
 
-const supabase = createClient(
-  'https://uhbcnmcevcmpghwgsdsc.supabase.co',
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVoYmNubWNldmNtcGdod2dzZHNjIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4MjkwNDU1NCwiZXhwIjoyMDk4NDgwNTU0fQ.Rw2sLtNI7kMUZTNgUuc7awG5YJltH0UTX_Y94T5bjFE'
-);
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+if (!supabaseUrl || !supabaseServiceKey) {
+  throw new Error('Missing NEXT_PUBLIC_SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY in environment');
+}
+
+const supabase = createClient(supabaseUrl, supabaseServiceKey);
 
 async function run() {
   // 1. Add columns via SQL
@@ -13,12 +19,12 @@ async function run() {
     ALTER TABLE groups ADD COLUMN IF NOT EXISTS end_date DATE;
   `;
 
-  const res = await fetch('https://uhbcnmcevcmpghwgsdsc.supabase.co/rest/v1/rpc/exec_sql', {
+  const res = await fetch(`${supabaseUrl}/rest/v1/rpc/exec_sql`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'apikey': 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVoYmNubWNldmNtcGdod2dzZHNjIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4MjkwNDU1NCwiZXhwIjoyMDk4NDgwNTU0fQ.Rw2sLtNI7kMUZTNgUuc7awG5YJltH0UTX_Y94T5bjFE',
-      'Authorization': 'Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVoYmNubWNldmNtcGdod2dzZHNjIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4MjkwNDU1NCwiZXhwIjoyMDk4NDgwNTU0fQ.Rw2sLtNI7kMUZTNgUuc7awG5YJltH0UTX_Y94T5bjFE'
+      'apikey': supabaseServiceKey,
+      'Authorization': `Bearer ${supabaseServiceKey}`
     },
     body: JSON.stringify({ query: sql })
   });
@@ -26,12 +32,8 @@ async function run() {
   const txt = await res.text();
   console.log('RPC result:', txt);
 
-  // If RPC doesn't exist, try via Supabase Management API (pgMeta)
-  // Let's just try updating directly — if total_hours column doesn't exist yet, 
-  // we'll handle it differently
-
   // 2. Check if column exists
-  const { data: test, error: testErr } = await supabase.from('groups').select('id, name, total_hours').limit(1);
+  const { error: testErr } = await supabase.from('groups').select('id, name, total_hours').limit(1);
   if (testErr) {
     console.log('Column does not exist yet:', testErr.message);
     console.log('Please add total_hours, start_date, end_date columns via Supabase Dashboard SQL Editor');
@@ -44,8 +46,8 @@ async function run() {
 
 async function updateGroups() {
   const { data: groups } = await supabase.from('groups').select('*');
-  
-  for (const g of groups) {
+
+  for (const g of groups || []) {
     let totalHours = 144; // default malaka oshirish
 
     // Tarbiyachi
@@ -57,7 +59,6 @@ async function updateGroups() {
       if (g.course_name && g.course_name.toLowerCase().includes('rangtasvir')) {
         totalHours = 864;
       } else {
-        // Kashta, zardo'st va boshqa qayta tayyorlash
         totalHours = 720;
       }
     }

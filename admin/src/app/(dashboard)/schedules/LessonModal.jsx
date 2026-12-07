@@ -2,6 +2,15 @@
 import { useState, useEffect } from 'react';
 import { supabase } from '@/lib/supabase';
 import Modal from '@/components/Modal/Modal';
+import {
+  calculateAcademicHours,
+  isLessonDeducted,
+  getTashkentTodayStr,
+  teacherMatchesEducationType,
+  getManualSubjectHours,
+  DEFAULT_TEACHER_MAX_HOURS,
+} from '@/lib/academicHours';
+import { fetchAllRows } from '@/lib/supabasePagination';
 
 export default function LessonModal({ isOpen, onClose, lesson, groups, prefilledDate, prefilledGroupId, onSuccess }) {
   const [loading, setLoading] = useState(false);
@@ -30,10 +39,9 @@ export default function LessonModal({ isOpen, onClose, lesson, groups, prefilled
 
   useEffect(() => {
     if (lesson) {
-      // Parse subject name from title if it was custom
       const parts = lesson.title ? lesson.title.split(' | ') : [];
       const titleWithoutTime = parts.length > 1 ? parts.slice(1).join(' | ') : (parts[0] || '');
-      
+
       setFormData({
         id: lesson.id || '',
         group_id: lesson.group_id || '',
@@ -50,7 +58,7 @@ export default function LessonModal({ isOpen, onClose, lesson, groups, prefilled
       setFormData({
         id: '',
         group_id: prefilledGroupId || '',
-        lesson_date: prefilledDate || new Date().toISOString().split('T')[0],
+        lesson_date: prefilledDate || getTashkentTodayStr(),
         title: '',
         start_time: '09:00',
         end_time: '13:00',
@@ -68,53 +76,48 @@ export default function LessonModal({ isOpen, onClose, lesson, groups, prefilled
   }
 
   async function fetchTeachers() {
-    const { data } = await supabase
-      .from('teachers')
-      .select(`
-        id, 
-        full_name, 
-        education_type,
-        max_hours,
-        teacher_subjects(completed_hours)
-      `)
-      .order('full_name');
-    
-    if (data) {
-      // Calculate dynamic hours
-      const todayStr = new Date(new Date().getTime() + 5 * 60 * 60 * 1000).toISOString().split('T')[0];
-      const teachersWithStats = await Promise.all(data.map(async (t) => {
-        const { data: lesData } = await supabase
+    const [{ data }, allLessons] = await Promise.all([
+      supabase
+        .from('teachers')
+        .select(`
+          id,
+          full_name,
+          education_type,
+          max_hours,
+          teacher_subjects(completed_hours, completed_theory_hours, completed_practice_hours)
+        `)
+        .order('full_name'),
+      fetchAllRows(() =>
+        supabase
           .from('lessons')
-          .select('lesson_date, start_time, end_time')
-          .eq('teacher_id', t.id);
-        
-        const manualCompleted = t.teacher_subjects?.reduce((sum, ts) => sum + (ts.completed_hours || 0), 0) || 0;
+          .select('teacher_id, lesson_date, start_time, end_time')
+          .not('teacher_id', 'is', null)
+      ),
+    ]);
 
-        // Soat faqat dars boshlanganidan 1 soat o'tgach ayriladi
-        const now = new Date(new Date().getTime() + 5 * 60 * 60 * 1000); // UZ time
-        const startedLessons = (lesData || []).filter(l => {
-          const start = l.start_time || '09:00';
-          const lessonStart = new Date(`${l.lesson_date}T${start.substring(0, 5)}:00+05:00`);
-          lessonStart.setHours(lessonStart.getHours() + 1);
-          return lessonStart < now;
-        });
-        const dynamicHours = startedLessons.reduce((sum, l) => {
-          const start = l.start_time || '09:00';
-          const end = l.end_time || '13:00';
-          const [startH, startM] = start.substring(0, 5).split(':').map(Number);
-          const [endH, endM] = end.substring(0, 5).split(':').map(Number);
-          const totalMinutes = (endH * 60 + endM) - (startH * 60 + startM);
-          const hours = totalMinutes > 0 ? Math.floor((totalMinutes + 10) / 90) * 2 : 2;
-          return sum + hours;
-        }, 0);
+    if (data) {
+      const lessonsByTeacher = new Map();
+      for (const l of allLessons) {
+        if (!lessonsByTeacher.has(l.teacher_id)) lessonsByTeacher.set(l.teacher_id, []);
+        lessonsByTeacher.get(l.teacher_id).push(l);
+      }
+
+      const teachersWithStats = data.map((t) => {
+        const lesData = lessonsByTeacher.get(t.id) || [];
+        const manualCompleted = t.teacher_subjects?.reduce((sum, ts) => sum + getManualSubjectHours(ts), 0) || 0;
+        const dynamicHours = lesData
+          .filter(l => isLessonDeducted(l.lesson_date, l.start_time))
+          .reduce((sum, l) => sum + calculateAcademicHours(l.start_time, l.end_time), 0);
 
         const totalHours = manualCompleted + dynamicHours;
+        const maxLimit = t.max_hours || DEFAULT_TEACHER_MAX_HOURS;
         return {
           ...t,
+          max_hours: maxLimit,
           completed_hours: totalHours,
-          limit_reached: totalHours >= (t.max_hours || 228)
+          limit_reached: totalHours >= maxLimit
         };
-      }));
+      });
       setTeachers(teachersWithStats);
     }
   }
@@ -126,29 +129,38 @@ export default function LessonModal({ isOpen, onClose, lesson, groups, prefilled
 
   const handleSave = async (e) => {
     e.preventDefault();
+    if (formData.start_time >= formData.end_time) {
+      alert("Tugash vaqti boshlanish vaqtidan keyin bo'lishi kerak!");
+      return;
+    }
+
     setLoading(true);
 
     try {
       const selectedGroup = groups.find(g => g.id === formData.group_id);
       const groupEduType = selectedGroup?.education_type;
-      
+
       const teacher = teachers.find(t => t.id === formData.teacher_id);
-      if (teacher && teacher.education_type !== groupEduType) {
+      if (teacher && !teacherMatchesEducationType(teacher.education_type, groupEduType)) {
         if (!confirm(`Ogohlantirish: O'qituvchi ta'lim turi (${teacher.education_type}) guruh ta'lim turiga (${groupEduType}) mos kelmaydi. Baribir saqlashni xohlaysizmi?`)) {
           setLoading(false);
           return;
         }
       }
 
-      // Format payload
+      const fallbackSubjectTitle =
+        formData.subject_id === 'custom_subject'
+          ? formData.custom_subject_name
+          : (subjects.find(s => s.id === formData.subject_id)?.name || '');
+
       const payload = {
         id: formData.id || undefined,
         group_id: formData.group_id,
         lesson_date: formData.lesson_date,
-        title: formData.subject_id === 'custom_subject' ? formData.custom_subject_name : (subjects.find(s => s.id === formData.subject_id)?.name || formData.title),
+        title: formData.title?.trim() || fallbackSubjectTitle,
         start_time: formData.start_time,
         end_time: formData.end_time,
-        subject_id: formData.subject_id === 'custom_subject' ? null : formData.subject_id,
+        subject_id: formData.subject_id === 'custom_subject' ? null : (formData.subject_id || null),
         teacher_id: formData.teacher_id || null,
         custom_subject_name: formData.subject_id === 'custom_subject' ? formData.custom_subject_name : '',
         lesson_type: formData.lesson_type
@@ -167,6 +179,7 @@ export default function LessonModal({ isOpen, onClose, lesson, groups, prefilled
       const result = await res.json();
       if (!res.ok) throw new Error(result.error || 'Darsni saqlashda xatolik yuz berdi');
 
+      await fetchTeachers();
       onSuccess();
       onClose();
     } catch (err) {
@@ -176,15 +189,23 @@ export default function LessonModal({ isOpen, onClose, lesson, groups, prefilled
     }
   };
 
-  const selectedTeacher = teachers.find(t => t.id === formData.teacher_id);
-  const assignedSubjectIds = new Set(teacherSubjects.filter(ts => ts.teacher_id === formData.teacher_id).map(ts => ts.subject_id));
+  const assignedSubjectIds = new Set(
+    teacherSubjects.filter(ts => ts.teacher_id === formData.teacher_id).map(ts => ts.subject_id)
+  );
   const assignedSubs = subjects.filter(s => assignedSubjectIds.has(s.id));
-  const hasAssignedSubs = assignedSubs.length > 0;
+  const extraSubject =
+    formData.subject_id &&
+    formData.subject_id !== 'custom_subject' &&
+    !assignedSubjectIds.has(formData.subject_id)
+      ? subjects.find(s => s.id === formData.subject_id)
+      : null;
+  const dropdownSubs = extraSubject ? [...assignedSubs, extraSubject] : assignedSubs;
+  const hasAssignedSubs = dropdownSubs.length > 0;
 
-  // Filter teachers by group education type
+  // Filter teachers by group education type (supports comma-separated multi-select)
   const activeGroup = groups.find(g => g.id === formData.group_id);
   const displayTeachers = activeGroup?.education_type
-    ? teachers.filter(t => t.education_type === activeGroup.education_type || t.education_type === 'ikkalasi')
+    ? teachers.filter(t => teacherMatchesEducationType(t.education_type, activeGroup.education_type))
     : teachers;
 
   return (
@@ -196,10 +217,10 @@ export default function LessonModal({ isOpen, onClose, lesson, groups, prefilled
       <form onSubmit={handleSave}>
         <div className="form-group">
           <label>Guruh</label>
-          <select 
-            className="input" 
+          <select
+            className="input"
             value={formData.group_id}
-            onChange={(e) => setFormData({...formData, group_id: e.target.value, subject_id: '', teacher_id: ''})}
+            onChange={(e) => setFormData({ ...formData, group_id: e.target.value, subject_id: '', teacher_id: '' })}
             required
             disabled={!!prefilledGroupId || !!formData.id}
           >
@@ -213,21 +234,21 @@ export default function LessonModal({ isOpen, onClose, lesson, groups, prefilled
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
           <div className="form-group">
             <label>Dars boshlanishi</label>
-            <input 
-              type="time" 
-              className="input" 
+            <input
+              type="time"
+              className="input"
               value={formData.start_time}
-              onChange={(e) => setFormData({...formData, start_time: e.target.value})}
+              onChange={(e) => setFormData({ ...formData, start_time: e.target.value })}
               required
             />
           </div>
           <div className="form-group">
             <label>Dars tugashi</label>
-            <input 
-              type="time" 
-              className="input" 
+            <input
+              type="time"
+              className="input"
               value={formData.end_time}
-              onChange={(e) => setFormData({...formData, end_time: e.target.value})}
+              onChange={(e) => setFormData({ ...formData, end_time: e.target.value })}
               required
             />
           </div>
@@ -236,11 +257,11 @@ export default function LessonModal({ isOpen, onClose, lesson, groups, prefilled
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
           <div className="form-group">
             <label>Sana</label>
-            <input 
-              type="date" 
-              className="input" 
+            <input
+              type="date"
+              className="input"
               value={formData.lesson_date}
-              onChange={(e) => setFormData({...formData, lesson_date: e.target.value})}
+              onChange={(e) => setFormData({ ...formData, lesson_date: e.target.value })}
               required
               disabled={!!formData.id}
             />
@@ -250,19 +271,20 @@ export default function LessonModal({ isOpen, onClose, lesson, groups, prefilled
             <select
               className="input"
               value={formData.lesson_type}
-              onChange={(e) => setFormData({...formData, lesson_type: e.target.value})}
+              onChange={(e) => setFormData({ ...formData, lesson_type: e.target.value })}
               required
             >
               <option value="practice">Amaliy (Practice)</option>
               <option value="theory">Nazariy (Theory)</option>
+              <option value="field">Ko'chma dars</option>
             </select>
           </div>
         </div>
 
         <div className="form-group">
           <label>O'qituvchi</label>
-          <select 
-            className="input" 
+          <select
+            className="input"
             value={formData.teacher_id}
             onChange={(e) => {
               const tId = e.target.value;
@@ -270,7 +292,7 @@ export default function LessonModal({ isOpen, onClose, lesson, groups, prefilled
                 .filter(ts => ts.teacher_id === tId)
                 .map(ts => subjects.find(s => s.id === ts.subject_id))
                 .filter(Boolean);
-              
+
               setFormData({
                 ...formData,
                 teacher_id: tId,
@@ -283,7 +305,7 @@ export default function LessonModal({ isOpen, onClose, lesson, groups, prefilled
             <option value="">O'qituvchini tanlang</option>
             {displayTeachers.map(t => (
               <option key={t.id} value={t.id}>
-                {t.full_name} {t.limit_reached ? `(Limit to'lgan: ${t.completed_hours}/${t.max_hours || 228} s)` : `(${t.completed_hours}/${t.max_hours || 228} s)`}
+                {t.full_name} {t.limit_reached ? `(Limit to'lgan: ${t.completed_hours}/${t.max_hours || DEFAULT_TEACHER_MAX_HOURS} s)` : `(${t.completed_hours}/${t.max_hours || DEFAULT_TEACHER_MAX_HOURS} s)`}
               </option>
             ))}
           </select>
@@ -294,44 +316,44 @@ export default function LessonModal({ isOpen, onClose, lesson, groups, prefilled
             <label>Fan</label>
             {hasAssignedSubs ? (
               <>
-                <select 
-                  className="input" 
+                <select
+                  className="input"
                   value={formData.subject_id}
                   onChange={(e) => setFormData({
-                    ...formData, 
+                    ...formData,
                     subject_id: e.target.value,
                     custom_subject_name: e.target.value === 'custom_subject' ? formData.custom_subject_name : ''
                   })}
                   required
                 >
                   <option value="">Fanni tanlang</option>
-                  {assignedSubs.map(s => (
+                  {dropdownSubs.map(s => (
                     <option key={s.id} value={s.id}>{s.name}</option>
                   ))}
                   <option value="custom_subject">+ Yangi fan yozish</option>
                 </select>
-                
+
                 {formData.subject_id === 'custom_subject' && (
-                  <input 
+                  <input
                     type="text"
                     className="input"
                     style={{ marginTop: '0.5rem' }}
                     placeholder="Fan nomini kiriting..."
                     value={formData.custom_subject_name}
-                    onChange={(e) => setFormData({...formData, custom_subject_name: e.target.value})}
+                    onChange={(e) => setFormData({ ...formData, custom_subject_name: e.target.value })}
                     required
                   />
                 )}
               </>
             ) : (
-              <input 
+              <input
                 type="text"
                 className="input"
                 placeholder="Fan nomini kiriting..."
                 value={formData.custom_subject_name}
                 onChange={(e) => setFormData({
-                  ...formData, 
-                  subject_id: 'custom_subject', 
+                  ...formData,
+                  subject_id: 'custom_subject',
                   custom_subject_name: e.target.value
                 })}
                 required
@@ -339,6 +361,17 @@ export default function LessonModal({ isOpen, onClose, lesson, groups, prefilled
             )}
           </div>
         )}
+
+        <div className="form-group">
+          <label>Mavzu (ixtiyoriy)</label>
+          <input
+            type="text"
+            className="input"
+            placeholder="Dars mavzusini kiriting..."
+            value={formData.title}
+            onChange={(e) => setFormData({ ...formData, title: e.target.value })}
+          />
+        </div>
 
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginTop: '1.5rem' }}>
           <button type="button" className="btn btn-secondary" onClick={onClose} disabled={loading}>

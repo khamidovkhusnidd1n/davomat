@@ -1,24 +1,30 @@
-import { createClient } from '@supabase/supabase-js';
+import { getSupabaseAdmin } from '@/lib/supabase-admin';
 import { checkAdminAuth } from '@/lib/auth_check';
-
-const supabaseAdmin = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL,
-  process.env.SUPABASE_SERVICE_ROLE_KEY
-);
 
 export async function POST(request) {
   try {
-    const auth = await checkAdminAuth(request);
+    const auth = await checkAdminAuth(request, ['sysadmin', 'admin', 'academic']);
     if (auth.error) return Response.json({ error: auth.error }, { status: auth.status });
 
-    const { rows, organizationId } = await request.json();
+    const body = await request.json();
+    const { rows, organizationId } = body || {};
 
-    if (!rows || !organizationId) {
-      return Response.json({ error: 'rows va organizationId kerak' }, { status: 400 });
+    if (!Array.isArray(rows) || rows.length === 0) {
+      return Response.json({ error: 'rows massivi bo\'sh bo\'lmasligi kerak' }, { status: 400 });
     }
 
+    if (rows.length > 1000) {
+      return Response.json({ error: 'Bir vaqtda ko\'pi bilan 1000 ta qator import qilish mumkin' }, { status: 400 });
+    }
+
+    const targetOrgId = auth.role === 'sysadmin' ? (organizationId || auth.organizationId) : auth.organizationId;
+    if (!targetOrgId) {
+      return Response.json({ error: 'organizationId kerak' }, { status: 400 });
+    }
+
+    const supabaseAdmin = getSupabaseAdmin();
     const results = { success: [], failed: [] };
-    const groupCache = {}; // Cache to store group names and their resolved IDs
+    const groupCache = {};
 
     for (const row of rows) {
       const groupName = row['Guruh Nomi'] || row['guruh_nomi'] || row['Guruh'] || row['guruh'];
@@ -34,24 +40,23 @@ export async function POST(request) {
       const cleanGroupName = String(groupName).trim();
       const cleanCourseName = courseName ? String(courseName).trim() : 'Umumiy';
 
-      // 1) Guruhni topish yoki yaratish
+      // 1) Guruhni faqat joriy tashkilot ichidan topish yoki yaratish (cross-tenant IDOR himoyasi)
       let groupId = groupCache[cleanGroupName];
       if (!groupId) {
-        // DBdan qidirib ko'ramiz
         const { data: existingGroup } = await supabaseAdmin
           .from('groups')
           .select('id')
+          .eq('organization_id', targetOrgId)
           .eq('name', cleanGroupName)
           .maybeSingle();
 
         if (existingGroup) {
           groupId = existingGroup.id;
         } else {
-          // Guruh yaratamiz
           const { data: newGroup, error: groupErr } = await supabaseAdmin
             .from('groups')
             .insert({
-              organization_id: organizationId,
+              organization_id: targetOrgId,
               name: cleanGroupName,
               course_name: cleanCourseName
             })
@@ -67,7 +72,6 @@ export async function POST(request) {
         groupCache[cleanGroupName] = groupId;
       }
 
-      // Agar o'quvchi ismi bo'lmasa, shunchaki guruhni o'zini yaratgan bo'ladi, buni muvaffaqiyatli deb hisoblaymiz
       if (!studentName || !String(studentName).trim()) {
         results.success.push({ groupName: cleanGroupName, studentName: null, reason: "Faqat guruh yaratildi" });
         continue;
@@ -77,15 +81,14 @@ export async function POST(request) {
 
       // 2) O'quvchi yaratish
       const words = cleanStudentName.toLowerCase().split(/\s+/);
-      const loginBase = (words[0] + (words[1] ? '_' + words[1] : '')).replace(/[^a-z0-9_]/g, '');
+      const loginBase = ((words[0] || 'student') + (words[1] ? '_' + words[1] : '')).replace(/[^a-z0-9_]/g, '') || 'student';
       const uniqueSuffix = Math.floor(Math.random() * 10000);
-      
+
       const cleanPhone = phone ? String(phone).trim() : '';
       const finalLogin = cleanPhone.replace(/[^0-9]/g, '') || `${loginBase}_${uniqueSuffix}`;
       const authEmail = finalLogin.includes('@') ? finalLogin : `${finalLogin}@app.local`;
-      const tempPassword = 'Student123!'; // Default password
+      const tempPassword = 'Student123!';
 
-      // Auth user yaratish
       const { data: authData, error: authError } = await supabaseAdmin.auth.admin.createUser({
         email: authEmail,
         password: tempPassword,
@@ -99,10 +102,9 @@ export async function POST(request) {
 
       const userId = authData.user.id;
 
-      // public.users ga saqlash
       const { error: userError } = await supabaseAdmin.from('users').insert({
         id: userId,
-        organization_id: organizationId,
+        organization_id: targetOrgId,
         full_name: cleanStudentName,
         email: authEmail,
         phone: cleanPhone || null,
@@ -110,13 +112,11 @@ export async function POST(request) {
       });
 
       if (userError) {
-        // Rollback auth user
         await supabaseAdmin.auth.admin.deleteUser(userId);
         results.failed.push({ row, reason: `O'quvchi profili yaratishda xatolik: ${userError.message}` });
         continue;
       }
 
-      // public.students ga saqlash
       const { error: studentError } = await supabaseAdmin.from('students').insert({
         user_id: userId,
         group_id: groupId,
@@ -124,7 +124,6 @@ export async function POST(request) {
       });
 
       if (studentError) {
-        // Rollback public.users and auth
         await supabaseAdmin.from('users').delete().eq('id', userId);
         await supabaseAdmin.auth.admin.deleteUser(userId);
         results.failed.push({ row, reason: `O'quvchini guruhga biriktirishda xatolik: ${studentError.message}` });
@@ -139,7 +138,6 @@ export async function POST(request) {
       success: results.success,
       failed: results.failed,
     });
-
   } catch (err) {
     console.error('Import groups/students error:', err);
     return Response.json({ error: err.message }, { status: 500 });

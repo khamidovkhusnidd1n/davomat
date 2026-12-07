@@ -1,6 +1,8 @@
 'use client';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { supabase } from '@/lib/supabase';
+import { fetchAllRows } from '@/lib/supabasePagination';
+import { STAFF_WRITE_ROLES } from '@/lib/roles';
 import { Search, Plus, Trash2, Edit2, FileSpreadsheet } from 'lucide-react';
 import ExcelImport from '@/components/ExcelImport/ExcelImport';
 import StudentModal from './StudentModal';
@@ -10,6 +12,7 @@ export default function StudentsPage() {
   const [students, setStudents] = useState([]);
   const [groups, setGroups] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState('');
   const [search, setSearch] = useState('');
   const [filterBot, setFilterBot] = useState('all'); // 'all' | 'connected' | 'not_connected'
   const [selectedGroupFilter, setSelectedGroupFilter] = useState('all');
@@ -19,11 +22,14 @@ export default function StudentsPage() {
   const [organizationId, setOrganizationId] = useState(null);
   const [userRole, setUserRole] = useState(null);
 
+  const canWrite = STAFF_WRITE_ROLES.includes(userRole);
+
   useEffect(() => {
     fetchAll();
   }, []);
 
   async function fetchAll(silent = false) {
+    setFetchError('');
     try {
       if (!silent) setLoading(true);
       const { data: { user } } = await supabase.auth.getUser();
@@ -35,22 +41,33 @@ export default function StudentsPage() {
         }
       }
 
-      const [studentsRes, groupsRes] = await Promise.all([
-        supabase.from('students').select(`
-          id,
-          status,
-          joined_at,
-          user_id,
-          users ( id, full_name, phone, email, telegram_id ),
-          groups ( id, name, course_name, status )
-        `),
-        supabase.from('groups').select('id, name, course_name, status'),
+      const [studentsList, groupsList] = await Promise.all([
+        fetchAllRows(() =>
+          supabase
+            .from('students')
+            .select(`
+              id,
+              status,
+              joined_at,
+              user_id,
+              users ( id, full_name, phone, email, role, telegram_id ),
+              groups ( id, name, course_name, status )
+            `)
+            .order('id', { ascending: true })
+        ),
+        fetchAllRows(() =>
+          supabase
+            .from('groups')
+            .select('id, name, course_name, status')
+            .order('id', { ascending: true })
+        ),
       ]);
 
-      setStudents(studentsRes.data || []);
-      setGroups(groupsRes.data || []);
+      setStudents(studentsList || []);
+      setGroups(groupsList || []);
     } catch (error) {
       console.error('Error:', error);
+      setFetchError("Tinglovchilar ma'lumotlarini yuklashda xatolik: " + (error.message || "Noma'lum xato"));
     } finally {
       setLoading(false);
     }
@@ -98,8 +115,29 @@ export default function StudentsPage() {
     return matchesSearch && matchesBot && matchesGroup;
   });
 
+  const nonArchivedGroups = useMemo(
+    () => groups.filter(g => g.status !== 'archived'),
+    [groups]
+  );
+
+  const modalGroups = useMemo(() => {
+    const base = [...nonArchivedGroups];
+    const currentGroup = editingStudent?.groups;
+    if (currentGroup && !base.some(g => g.id === currentGroup.id)) {
+      base.push(currentGroup);
+    }
+    return base;
+  }, [nonArchivedGroups, editingStudent]);
+
   return (
     <div className={styles.container}>
+      {fetchError && (
+        <div style={{ marginBottom: 16, padding: '12px 16px', borderRadius: '8px', background: 'var(--error-light)', color: 'var(--error)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+          <span>{fetchError}</span>
+          <button type="button" className="btn btn-secondary" onClick={() => fetchAll()}>Qayta urinish</button>
+        </div>
+      )}
+
       <div className={styles.header}>
         <div className={styles.searchWrapper}>
           <Search size={20} className={styles.searchIcon} />
@@ -145,12 +183,12 @@ export default function StudentsPage() {
           </select>
         </div>
 
-        {(userRole === 'sysadmin' || userRole === 'admin') && (
+        {canWrite && (
           <div className={styles.btnGroup}>
-            <button className="btn btn-secondary" onClick={() => setShowImport(true)}>
+            <button type="button" className="btn btn-secondary" onClick={() => setShowImport(true)}>
               <FileSpreadsheet size={18} /> Excel Import
             </button>
-            <button className="btn btn-primary" onClick={() => { setEditingStudent(null); setShowModal(true); }}>
+            <button type="button" className="btn btn-primary" onClick={() => { setEditingStudent(null); setShowModal(true); }}>
               <Plus size={18} /> Yangi Tinglovchi
             </button>
           </div>
@@ -173,13 +211,13 @@ export default function StudentsPage() {
                   <th>Bot</th>
                   <th>Status</th>
                   <th>Qo'shilgan sana</th>
-                  {(userRole === 'sysadmin' || userRole === 'admin') && <th>Amallar</th>}
+                  {canWrite && <th>Amallar</th>}
                 </tr>
               </thead>
               <tbody>
                 {filteredStudents.length === 0 ? (
                   <tr>
-                    <td colSpan="9" className={styles.emptyText}>Ma'lumot topilmadi</td>
+                    <td colSpan={canWrite ? 9 : 8} className={styles.emptyText}>Ma'lumot topilmadi</td>
                   </tr>
                 ) : (
                   filteredStudents.map((student, index) => (
@@ -193,7 +231,7 @@ export default function StudentsPage() {
                         {student.users?.telegram_id ? (
                           <span className={styles.statusBadge} style={{ background: 'var(--success-light)', color: 'var(--success)', border: '1px solid var(--success)' }}>Ulangan</span>
                         ) : (
-                          <span className={styles.statusBadge} style={{ background: 'var(--danger-light)', color: 'var(--danger)' }}>Yo'q</span>
+                          <span className={styles.statusBadge} style={{ background: 'var(--error-light)', color: 'var(--error)' }}>Yo'q</span>
                         )}
                       </td>
                       <td>
@@ -201,14 +239,14 @@ export default function StudentsPage() {
                           {student.status === 'active' ? 'Faol' : student.status === 'left' ? 'Ketgan' : 'Ko\'chgan'}
                         </span>
                       </td>
-                      <td>{new Date(student.joined_at).toLocaleDateString('uz-UZ')}</td>
-                      {(userRole === 'sysadmin' || userRole === 'admin') && (
+                      <td>{student.joined_at ? new Date(student.joined_at).toLocaleDateString('uz-UZ') : '-'}</td>
+                      {canWrite && (
                         <td>
                           <div className={styles.actions}>
-                            <button className={styles.actionBtn} onClick={() => { setEditingStudent(student); setShowModal(true); }}>
+                            <button type="button" className={styles.actionBtn} onClick={() => { setEditingStudent(student); setShowModal(true); }}>
                               <Edit2 size={16} />
                             </button>
-                            <button className={`${styles.actionBtn} ${styles.danger}`} onClick={() => handleDelete(student.user_id)}>
+                            <button type="button" className={`${styles.actionBtn} ${styles.danger}`} onClick={() => handleDelete(student.user_id)}>
                               <Trash2 size={16} />
                             </button>
                           </div>
@@ -226,7 +264,7 @@ export default function StudentsPage() {
       <ExcelImport
         isOpen={showImport}
         onClose={() => setShowImport(false)}
-        groups={groups.filter(g => g.status === 'active')}
+        groups={nonArchivedGroups}
         organizationId={organizationId}
         onSuccess={() => fetchAll(true)}
       />
@@ -235,7 +273,7 @@ export default function StudentsPage() {
         isOpen={showModal}
         onClose={() => setShowModal(false)}
         student={editingStudent}
-        groups={groups.filter(g => g.status === 'active')}
+        groups={modalGroups}
         organizationId={organizationId}
         onSuccess={() => fetchAll(true)}
       />

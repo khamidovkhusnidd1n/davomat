@@ -1,10 +1,46 @@
 'use client';
-import { useState } from 'react';
+import { useState, useRef } from 'react';
 import Modal from '@/components/Modal/Modal';
 import * as XLSX from 'xlsx';
 import { supabase } from '@/lib/supabase';
-import { UploadCloud, Download, FileSpreadsheet, AlertCircle } from 'lucide-react';
+import { UploadCloud, Download, AlertCircle } from 'lucide-react';
 import styles from './TeacherImportModal.module.css';
+
+function toSafeHours(val) {
+  const n = parseInt(val, 10);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function normalizeEducationType(raw) {
+  const cleaned = String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/malaka\s+oshirish/g, 'malaka_oshirish')
+    .replace(/qayta\s+tayyorlov/g, 'qayta_tayyorlov');
+
+  const parts = cleaned
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean);
+
+  return parts.length > 0 ? parts.join(',') : 'qayta_tayyorlov';
+}
+
+function formatEducationBadge(eduType) {
+  const parts = String(eduType || '')
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean);
+  if (parts.length === 0) return 'Qayta';
+  return parts
+    .map(p => {
+      if (p === 'malaka_oshirish') return 'Malaka';
+      if (p === 'otm') return 'OTM';
+      if (p === 'ikkalasi') return 'Malaka & Qayta';
+      return 'Qayta';
+    })
+    .join(', ');
+}
 
 export default function TeacherImportModal({ isOpen, onClose, onSuccess, academicYear }) {
   const [file, setFile] = useState(null);
@@ -14,6 +50,7 @@ export default function TeacherImportModal({ isOpen, onClose, onSuccess, academi
   const [step, setStep] = useState('upload'); // 'upload' | 'preview' | 'done'
   const [results, setResults] = useState({ success: 0, failed: 0 });
   const [isDragOver, setIsDragOver] = useState(false);
+  const fileInputRef = useRef(null);
 
   function parseExcelFile(f) {
     setFile(f);
@@ -30,16 +67,13 @@ export default function TeacherImportModal({ isOpen, onClose, onSuccess, academi
           rowNum: idx + 2,
           full_name: String(row["To'liq ism"] || row["Ism"] || row["full_name"] || '').trim(),
           phone: String(row["Telefon"] || row["phone"] || '').trim(),
-          education_type: String(row["Ta'lim shakli"] || row["education_type"] || '').trim().toLowerCase()
-            .replace("malaka oshirish", "malaka_oshirish")
-            .replace("qayta tayyorlov", "qayta_tayyorlov")
-            .replace("qayta tayyorlov", "qayta_tayyorlov") || 'qayta_tayyorlov',
+          education_type: normalizeEducationType(row["Ta'lim shakli"] || row["education_type"]),
           subject1: String(row["Fan 1"] || row["fan1"] || '').trim(),
-          subject1_hours: parseInt(row["Fan 1 soat"] || row["soat1"] || 0),
+          subject1_hours: toSafeHours(row["Fan 1 soat"] || row["soat1"]),
           subject2: String(row["Fan 2"] || row["fan2"] || '').trim(),
-          subject2_hours: parseInt(row["Fan 2 soat"] || row["soat2"] || 0),
+          subject2_hours: toSafeHours(row["Fan 2 soat"] || row["soat2"]),
           subject3: String(row["Fan 3"] || row["fan3"] || '').trim(),
-          subject3_hours: parseInt(row["Fan 3 soat"] || row["soat3"] || 0),
+          subject3_hours: toSafeHours(row["Fan 3 soat"] || row["soat3"]),
         })).filter(r => r.full_name);
 
         if (parsed.length === 0) {
@@ -51,11 +85,13 @@ export default function TeacherImportModal({ isOpen, onClose, onSuccess, academi
       } catch (e) {
         setError(e.message);
         setFile(null);
+        if (fileInputRef.current) fileInputRef.current.value = '';
       }
     };
     reader.onerror = () => {
       setError('Faylni yuklashda xatolik yuz berdi');
       setFile(null);
+      if (fileInputRef.current) fileInputRef.current.value = '';
     };
     reader.readAsBinaryString(f);
   }
@@ -127,14 +163,18 @@ export default function TeacherImportModal({ isOpen, onClose, onSuccess, academi
             if (sErr) throw sErr;
 
             // Link teacher to subject with hours
-            await supabase
+            const { error: tsErr } = await supabase
               .from('teacher_subjects')
               .upsert({
                 teacher_id: teacher.id,
                 subject_id: subject.id,
                 allocated_hours: subj.hours,
+                allocated_theory_hours: 0,
+                allocated_practice_hours: subj.hours,
                 academic_year: academicYear,
               }, { onConflict: 'teacher_id,subject_id,academic_year' });
+
+            if (tsErr) throw tsErr;
           }
 
           successCount++;
@@ -154,12 +194,21 @@ export default function TeacherImportModal({ isOpen, onClose, onSuccess, academi
     }
   }
 
+  function handleBackToUpload() {
+    setFile(null);
+    setPreview([]);
+    setError('');
+    if (fileInputRef.current) fileInputRef.current.value = '';
+    setStep('upload');
+  }
+
   function handleClose() {
     setFile(null);
     setPreview([]);
     setStep('upload');
     setError('');
     setResults({ success: 0, failed: 0 });
+    if (fileInputRef.current) fileInputRef.current.value = '';
     onClose();
   }
 
@@ -176,17 +225,17 @@ export default function TeacherImportModal({ isOpen, onClose, onSuccess, academi
 
   const footer = step === 'upload' ? (
     <>
-      <button className="btn btn-secondary" onClick={handleClose}>Bekor qilish</button>
+      <button type="button" className="btn btn-secondary" onClick={handleClose}>Bekor qilish</button>
     </>
   ) : step === 'preview' ? (
     <>
-      <button className="btn btn-secondary" onClick={() => setStep('upload')}>Orqaga</button>
-      <button className="btn btn-primary" onClick={handleImport} disabled={loading}>
+      <button type="button" className="btn btn-secondary" onClick={handleBackToUpload} disabled={loading}>Orqaga</button>
+      <button type="button" className="btn btn-primary" onClick={handleImport} disabled={loading}>
         {loading ? 'Yuklanmoqda...' : `${preview.length} ta o'qituvchi yuklash`}
       </button>
     </>
   ) : (
-    <button className="btn btn-primary" onClick={handleClose}>Yopish</button>
+    <button type="button" className="btn btn-primary" onClick={handleClose}>Yopish</button>
   );
 
   return (
@@ -195,10 +244,11 @@ export default function TeacherImportModal({ isOpen, onClose, onSuccess, academi
       onClose={handleClose}
       title="O'qituvchilarni Excel'dan yuklash"
       footer={footer}
+      disableClose={loading}
     >
       {step === 'upload' && (
         <div className={styles.uploadSection}>
-          <button className={styles.templateBtn} onClick={downloadTemplate}>
+          <button type="button" className={styles.templateBtn} onClick={downloadTemplate}>
             <Download size={18} /> Shablon yuklab olish
           </button>
           
@@ -212,6 +262,7 @@ export default function TeacherImportModal({ isOpen, onClose, onSuccess, academi
             <span className={styles.dropText}>Excel faylni bu yerga tashlang yoki bosing</span>
             <span className={styles.dropHint}>Faqat .xlsx, .xls fayllar</span>
             <input
+              ref={fileInputRef}
               type="file"
               className={styles.fileInput}
               accept=".xlsx,.xls"
@@ -224,13 +275,13 @@ export default function TeacherImportModal({ isOpen, onClose, onSuccess, academi
             <ul>
               <li><code>To'liq ism</code> — o'qituvchi ism-sharifi</li>
               <li><code>Telefon</code> — aloqa raqami</li>
-              <li><code>Ta'lim shakli</code> — <code>malaka_oshirish</code>, <code>qayta_tayyorlov</code> yoki <code>ikkalasi</code></li>
-              <li><code>Fan 1</code>, <code>Fan 1 soat</code>, <code>Fan 2</code>, <code>Fan 2 soat</code></li>
+              <li><code>Ta'lim shakli</code> — <code>malaka_oshirish</code>, <code>qayta_tayyorlov</code>, <code>otm</code> yoki <code>ikkalasi</code></li>
+              <li><code>Fan 1</code>, <code>Fan 1 soat</code>, <code>Fan 2</code>, <code>Fan 2 soat</code>, <code>Fan 3</code>, <code>Fan 3 soat</code></li>
             </ul>
           </div>
           
           {error && (
-            <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', color: '#ef4444' }}>
+            <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', color: 'var(--error)' }}>
               <AlertCircle size={16} />
               <p className={styles.errorText}>{error}</p>
             </div>
@@ -254,6 +305,7 @@ export default function TeacherImportModal({ isOpen, onClose, onSuccess, academi
                   <th>Ta'lim turi</th>
                   <th>Fan 1</th>
                   <th>Fan 2</th>
+                  <th>Fan 3</th>
                 </tr>
               </thead>
               <tbody>
@@ -262,12 +314,13 @@ export default function TeacherImportModal({ isOpen, onClose, onSuccess, academi
                     <td>{i + 1}</td>
                     <td style={{ fontWeight: '600', color: 'var(--text-primary)' }}>{row.full_name}</td>
                     <td>
-                      <span className={`${styles.badge} ${row.education_type === 'malaka_oshirish' ? styles.badgeMalaka : styles.badgeQayta}`}>
-                        {row.education_type === 'malaka_oshirish' ? 'Malaka' : 'Qayta'}
+                      <span className={`${styles.badge} ${row.education_type.includes('malaka_oshirish') ? styles.badgeMalaka : styles.badgeQayta}`}>
+                        {formatEducationBadge(row.education_type)}
                       </span>
                     </td>
                     <td>{row.subject1 ? `${row.subject1} (${row.subject1_hours}s)` : '—'}</td>
                     <td>{row.subject2 ? `${row.subject2} (${row.subject2_hours}s)` : '—'}</td>
+                    <td>{row.subject3 ? `${row.subject3} (${row.subject3_hours}s)` : '—'}</td>
                   </tr>
                 ))}
               </tbody>

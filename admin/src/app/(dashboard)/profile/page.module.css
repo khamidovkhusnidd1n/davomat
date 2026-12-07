@@ -178,9 +178,9 @@
 }
 
 .alertError {
-  background-color: var(--danger-light);
-  color: var(--danger);
-  border: 1px solid var(--danger);
+  background-color: var(--error-light);
+  color: var(--error);
+  border: 1px solid var(--error);
 }
 
 @keyframes slideDown {

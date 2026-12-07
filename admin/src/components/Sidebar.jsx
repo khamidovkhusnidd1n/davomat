@@ -4,17 +4,18 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
 import { useUserRole } from '@/lib/useUserRole';
-import { 
-  LayoutDashboard, 
-  GraduationCap, 
-  Users, 
-  BookOpen, 
-  CalendarDays, 
-  CalendarClock, 
-  ClipboardCheck, 
-  BarChart3, 
-  Settings, 
-  User, 
+import { ROLE_LABELS, canAccessRoute } from '@/lib/roles';
+import {
+  LayoutDashboard,
+  GraduationCap,
+  Users,
+  BookOpen,
+  CalendarDays,
+  CalendarClock,
+  ClipboardCheck,
+  BarChart3,
+  Settings,
+  User,
   LogOut,
   UserCheck,
   Shield,
@@ -24,8 +25,8 @@ import styles from './Sidebar.module.css';
 
 const menuItems = [
   { name: 'Bosh sahifa', path: '/dashboard', icon: LayoutDashboard },
-  { name: "Tinglovchilar", path: '/students', icon: GraduationCap },
-  { name: "Nazoratchilar", path: '/tutors', icon: Users },
+  { name: 'Tinglovchilar', path: '/students', icon: GraduationCap },
+  { name: 'Nazoratchilar', path: '/tutors', icon: Users },
   { name: "O'qituvchilar", path: '/teachers', icon: UserCheck },
   { name: 'Guruhlar', path: '/groups', icon: BookOpen },
   { name: 'Jadval', path: '/schedules', icon: CalendarDays },
@@ -41,16 +42,6 @@ const bottomItems = [
   { name: 'Profil', path: '/profile', icon: User },
 ];
 
-const ROLE_LABELS = {
-  sysadmin: 'SYSADMIN',
-  admin: 'Admin',
-  director: 'Direktor',
-  academic: "O'quv Admini",
-  nazoratchi: 'Nazoratchi',
-  monitor: 'Sinf sardori',
-  student: 'Tinglovchi'
-};
-
 export default function Sidebar({ isOpen, onClose }) {
   const pathname = usePathname();
   const router = useRouter();
@@ -58,48 +49,47 @@ export default function Sidebar({ isOpen, onClose }) {
   const [profile, setProfile] = useState(null);
 
   useEffect(() => {
-    if (user && user.id !== 'demo') {
+    let active = true;
+    if (user) {
       supabase
         .from('users')
         .select('full_name')
         .eq('id', user.id)
         .single()
         .then(({ data }) => {
-          if (data) setProfile(data);
+          if (active && data) setProfile(data);
         });
-    } else if (user && user.id === 'demo') {
-      setProfile({ full_name: 'Demo Admin' });
+    } else {
+      setProfile(null);
     }
+    return () => {
+      active = false;
+    };
   }, [user]);
 
-  const handleLogout = () => {
-    if (typeof window !== 'undefined') localStorage.removeItem('demo_login');
-    supabase.auth.signOut().then(() => {
-      router.push('/login');
-    });
+  const handleLogout = async () => {
+    try {
+      await supabase.auth.signOut();
+    } catch (err) {
+      console.error('Logout error:', err);
+    } finally {
+      router.replace('/login');
+      router.refresh();
+    }
   };
 
   const filteredMenuItems = menuItems.filter(item => {
     if (loading || !role) return false;
-    if (role === 'director') {
-      return ['/dashboard', '/students', '/tutors', '/teachers', '/groups', '/attendance', '/reports', '/courses'].includes(item.path);
-    }
-    if (role === 'academic') {
-      return ['/dashboard', '/students', '/tutors', '/teachers', '/groups', '/schedules', '/lessons', '/attendance', '/reports', '/courses'].includes(item.path);
-    }
-    return true; // sysadmin and admin can see all
+    return canAccessRoute(role, item.path);
   });
 
   const filteredBottomItems = bottomItems.filter(item => {
     if (loading || !role) return false;
-    if (item.path === '/settings' || item.path === '/soc') {
-      return role === 'sysadmin'; // Only sysadmin sees settings and SOC
-    }
-    return true; // Everyone sees profile
+    return canAccessRoute(role, item.path);
   });
 
   const displayName = profile?.full_name || 'Yuklanmoqda...';
-  const displayRole = ROLE_LABELS[role] || 'Boshqaruvchi';
+  const displayRole = ROLE_LABELS[role] || 'Foydalanuvchi';
   const avatarLetter = displayName.charAt(0).toUpperCase();
 
   return (
@@ -116,11 +106,12 @@ export default function Sidebar({ isOpen, onClose }) {
             {!loading && filteredMenuItems.map((item) => {
               const Icon = item.icon;
               const isActive = pathname === item.path || pathname.startsWith(`${item.path}/`);
-              
+
               return (
-                <Link 
-                  href={item.path} 
+                <Link
+                  href={item.path}
                   key={item.path}
+                  onClick={() => onClose?.()}
                   className={`${styles.navItem} ${isActive ? styles.active : ''}`}
                 >
                   <Icon size={20} className={styles.icon} />
@@ -135,11 +126,12 @@ export default function Sidebar({ isOpen, onClose }) {
             {!loading && filteredBottomItems.map((item) => {
               const Icon = item.icon;
               const isActive = pathname === item.path;
-              
+
               return (
-                <Link 
-                  href={item.path} 
+                <Link
+                  href={item.path}
                   key={item.path}
+                  onClick={() => onClose?.()}
                   className={`${styles.navItem} ${isActive ? styles.active : ''}`}
                 >
                   <Icon size={20} className={styles.icon} />

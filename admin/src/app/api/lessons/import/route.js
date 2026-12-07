@@ -1,82 +1,64 @@
 import { NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
+import { getSupabaseAdmin } from '@/lib/supabase-admin';
 import { checkAdminAuth } from '@/lib/auth_check';
+import { getIsoDayOfWeek, normalizeDateStr } from '@/lib/academicHours';
+import { fetchAllRows } from '@/lib/supabasePagination';
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-const adminSupabase = createClient(supabaseUrl, supabaseServiceKey);
+const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
-// Fuzzy string matching helper
-function levenshteinDistance(a, b) {
-  const matrix = [];
-  let i, j;
-  if (a.length === 0) return b.length;
-  if (b.length === 0) return a.length;
-  for (i = 0; i <= b.length; i++) { matrix[i] = [i]; }
-  for (j = 0; j <= a.length; j++) { matrix[0][j] = j; }
-  for (i = 1; i <= b.length; i++) {
-    for (j = 1; j <= a.length; j++) {
-      if (b.charAt(i - 1) == a.charAt(j - 1)) {
-        matrix[i][j] = matrix[i - 1][j - 1];
-      } else {
-        matrix[i][j] = Math.min(matrix[i - 1][j - 1] + 1, Math.min(matrix[i][j - 1] + 1, matrix[i - 1][j] + 1));
-      }
-    }
-  }
-  return matrix[b.length][a.length];
-}
-
-function findBestMatch(target, options) {
-  if (!target || !options || options.length === 0) return null;
-  target = target.toLowerCase().replace(/[^a-z0-9]/g, '');
-  let bestMatch = null;
-  let minDistance = Infinity;
-  for (const opt of options) {
-    const optClean = opt.name.toLowerCase().replace(/[^a-z0-9]/g, '');
-    const distance = levenshteinDistance(target, optClean);
-    if (distance < minDistance) {
-      minDistance = distance;
-      bestMatch = opt;
-    }
-  }
-  // Allow a small error margin
-  if (minDistance <= Math.max(2, target.length * 0.4)) {
-    return bestMatch;
-  }
-  return null;
+function parseTimeHHMM(raw, defaultVal) {
+  if (!raw) return defaultVal;
+  const normalized = String(raw).trim().replace('-', ':');
+  const match = normalized.match(/^(\d{1,2}):(\d{2})/);
+  if (!match) return null;
+  const hh = match[1].padStart(2, '0');
+  const mm = match[2];
+  const candidate = `${hh}:${mm}`;
+  return TIME_RE.test(candidate) ? candidate : null;
 }
 
 export async function POST(req) {
   try {
-    const auth = await checkAdminAuth(req);
+    const auth = await checkAdminAuth(req, ['sysadmin', 'admin', 'academic']);
     if (auth.error) return NextResponse.json({ error: auth.error }, { status: auth.status });
 
-    console.log('Import API started');
-    const { lessonsData } = await req.json();
+    const body = await req.json();
+    const { lessonsData } = body || {};
 
-    if (!lessonsData || !Array.isArray(lessonsData)) {
-      return NextResponse.json({ error: 'Noma\'lum ma\'lumot formati' }, { status: 400 });
+    if (!Array.isArray(lessonsData) || lessonsData.length === 0) {
+      return NextResponse.json({ error: "Noma'lum yoki bo'sh ma'lumot formati" }, { status: 400 });
     }
 
-    console.log(`Processing ${lessonsData.length} rows...`);
+    if (lessonsData.length > 1000) {
+      return NextResponse.json({ error: "Bir vaqtda ko'pi bilan 1000 ta qator import qilish mumkin" }, { status: 400 });
+    }
 
-    // 1. Fetch all groups and tutors to map names to IDs
-    const { data: allGroups } = await adminSupabase.from('groups').select('id, name');
-    const { data: allTutors } = await adminSupabase.from('users').select('id, full_name').eq('role', 'tutor');
+    const adminSupabase = getSupabaseAdmin();
 
-    const groupOptions = (allGroups || []).map(g => ({ id: g.id, name: g.name }));
-    const tutorOptions = (allTutors || []).map(t => ({ id: t.id, name: t.full_name }));
+    // 1. Fetch org-scoped groups via pagination (no fuzzy auto-creation of phantom groups)
+    const allGroups = await fetchAllRows(() => {
+      let q = adminSupabase.from('groups').select('id, name, organization_id');
+      if (auth.role !== 'sysadmin' && auth.organizationId) {
+        q = q.eq('organization_id', auth.organizationId);
+      }
+      return q;
+    });
+
+    const groupByNormName = new Map();
+    for (const g of allGroups) {
+      const norm = String(g.name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+      if (norm && !groupByNormName.has(norm)) {
+        groupByNormName.set(norm, g);
+      }
+    }
 
     const success = [];
     const failed = [];
     const schedulesMap = new Map();
     const rowsToProcess = [];
 
-    // 2. Process each row and identify unique schedules first
-    for (let i = 0; i < lessonsData.length; i++) {
-      const row = lessonsData[i];
-      if (i % 100 === 0) console.log(`Processed ${i} rows...`);
-      
+    // 2. Validate & prepare rows
+    for (const row of lessonsData) {
       const guruhName = row.Guruh || row.guruh;
       const sana = row.Sana || row.sana;
       const boshlanish = row.Boshlanish || row.boshlanish;
@@ -89,67 +71,60 @@ export async function POST(req) {
         continue;
       }
 
-      // Find group
-      let matchedGroup = findBestMatch(String(guruhName), groupOptions);
+      const normGroup = String(guruhName).trim().toLowerCase().replace(/\s+/g, ' ');
+      const matchedGroup = groupByNormName.get(normGroup);
       if (!matchedGroup) {
-        console.log(`Creating missing group: ${guruhName}`);
-        const { data: newGroup, error: ngErr } = await adminSupabase
-          .from('groups')
-          .insert({
-            name: String(guruhName),
-            course_name: 'Noma\'lum',
-            organization_id: '11111111-1111-1111-1111-111111111111'
-          })
-          .select('id, name')
-          .single();
-          
-        if (ngErr) {
-          failed.push({ row, reason: `Yangi guruh yaratishda xato: ${ngErr.message}` });
-          continue;
-        }
-        
-        matchedGroup = newGroup;
-        groupOptions.push({ id: newGroup.id, name: newGroup.name });
+        failed.push({ row, reason: `Guruh bazadan topilmadi: ${guruhName}` });
+        continue;
       }
 
-      // Calculate day of week
-      const dateObj = new Date(sana);
-      let dayOfWeek = dateObj.getDay();
-      if (dayOfWeek === 0) dayOfWeek = 7;
+      const cleanDate = normalizeDateStr(sana);
+      if (!cleanDate) {
+        failed.push({ row, reason: `Sana formati noto'g'ri: ${sana}` });
+        continue;
+      }
 
-      let start = '15:00';
-      let end = '16:00';
-      if (boshlanish) start = String(boshlanish).trim().replace('-', ':');
-      if (tugash) end = String(tugash).trim().replace('-', ':');
+      const start = parseTimeHHMM(boshlanish, '15:00');
+      const end = parseTimeHHMM(tugash, '16:00');
+      if (!start || !end) {
+        failed.push({ row, reason: "Vaqt formati noto'g'ri (HH:MM)" });
+        continue;
+      }
+      if (start >= end) {
+        failed.push({ row, reason: "Tugash vaqti boshlanish vaqtidan keyin bo'lishi kerak" });
+        continue;
+      }
 
-      const skey = `${matchedGroup.id}_${dayOfWeek}_${start}`;
-      if (!schedulesMap.has(skey)) {
-        schedulesMap.set(skey, {
-          group_id: matchedGroup.id,
-          day_of_week: dayOfWeek,
-          start_time: start,
-          end_time: end
-        });
+      const dayOfWeek = getIsoDayOfWeek(cleanDate);
+      if (dayOfWeek >= 1 && dayOfWeek <= 6) {
+        const skey = `${matchedGroup.id}_${dayOfWeek}_${start}`;
+        if (!schedulesMap.has(skey)) {
+          schedulesMap.set(skey, {
+            group_id: matchedGroup.id,
+            day_of_week: dayOfWeek,
+            start_time: `${start}:00`,
+            end_time: `${end}:00`,
+          });
+        }
       }
 
       rowsToProcess.push({
         row,
         groupId: matchedGroup.id,
-        sana,
+        sana: cleanDate,
         start,
         end,
-        mavzu,
-        oqituvchi,
-        dayOfWeek
+        mavzu: String(mavzu).trim() || 'Mavzusiz',
+        oqituvchi: oqituvchi ? String(oqituvchi).trim() : '',
+        dayOfWeek,
       });
     }
 
-    // 3. Upsert schedules first to obtain IDs
+    // 3. Upsert schedules (Mon-Sat) and normalize HH:MM map keys
     const schedulesToInsert = Array.from(schedulesMap.values());
     const scheduleIdMap = new Map();
 
     if (schedulesToInsert.length > 0) {
-      console.log(`Upserting ${schedulesToInsert.length} schedules...`);
       const { data: insertedSchedules, error: schErr } = await adminSupabase
         .from('schedules')
         .upsert(schedulesToInsert, { onConflict: 'group_id,day_of_week,start_time' })
@@ -162,23 +137,26 @@ export async function POST(req) {
 
       if (insertedSchedules) {
         for (const s of insertedSchedules) {
-          const skey = `${s.group_id}_${s.day_of_week}_${s.start_time}`;
+          const hhmm = String(s.start_time || '').substring(0, 5);
+          const skey = `${s.group_id}_${s.day_of_week}_${hhmm}`;
           scheduleIdMap.set(skey, s.id);
         }
       }
     }
 
-    // 4. Map lessons to schedule IDs and build unique lessons
+    // 4. Map lessons to schedule IDs and deduplicate by (groupId, sana, scheduleId)
     const lessonsMap = new Map();
     for (const item of rowsToProcess) {
       const skey = `${item.groupId}_${item.dayOfWeek}_${item.start}`;
-      const scheduleId = scheduleIdMap.get(skey) || null;
+      const scheduleId = item.dayOfWeek >= 1 && item.dayOfWeek <= 6
+        ? (scheduleIdMap.get(skey) || null)
+        : null;
 
-      const timeStr = item.start && item.end ? `${item.start}-${item.end} | ` : '';
+      const timeStr = `${item.start}-${item.end} | `;
       const tutorStr = item.oqituvchi ? ` (${item.oqituvchi})` : '';
       const title = `${timeStr}${item.mavzu}${tutorStr}`;
 
-      const lessonKey = `${item.groupId}_${item.sana}_${scheduleId}`;
+      const lessonKey = `${item.groupId}_${item.sana}_${scheduleId || 'null'}`;
       if (lessonsMap.has(lessonKey)) {
         const existing = lessonsMap.get(lessonKey);
         existing.lesson.title += ` /// ${title}`;
@@ -188,47 +166,111 @@ export async function POST(req) {
           lesson: {
             group_id: item.groupId,
             lesson_date: item.sana,
-            title: title,
-            schedule_id: scheduleId
+            title,
+            start_time: `${item.start}:00`,
+            end_time: `${item.end}:00`,
+            schedule_id: scheduleId,
+            created_by: auth.user.id,
+            lesson_type: 'practice',
           },
-          rows: [item.row]
+          rows: [item.row],
         });
       }
     }
 
-    const uniqueLessons = Array.from(lessonsMap.values());
-    const finalLessonsToInsert = uniqueLessons.map(x => x.lesson);
+    const withSchedule = [];
+    const withoutSchedule = [];
+    for (const entry of lessonsMap.values()) {
+      if (entry.lesson.schedule_id) {
+        withSchedule.push(entry);
+      } else {
+        withoutSchedule.push(entry);
+      }
+    }
 
-    console.log(`Finished processing rows. Upserting ${finalLessonsToInsert.length} UNIQUE lessons...`);
-
-    // 5. Bulk Upsert Lessons
-    if (finalLessonsToInsert.length > 0) {
+    // 5A. Bulk upsert lessons that have a non-null schedule_id
+    if (withSchedule.length > 0) {
       const CHUNK_SIZE = 200;
-      for (let i = 0; i < finalLessonsToInsert.length; i += CHUNK_SIZE) {
-        console.log(`Upserting chunk ${i} to ${i + CHUNK_SIZE}...`);
-        const chunk = finalLessonsToInsert.slice(i, i + CHUNK_SIZE);
+      for (let i = 0; i < withSchedule.length; i += CHUNK_SIZE) {
+        const chunkEntries = withSchedule.slice(i, i + CHUNK_SIZE);
+        const chunkPayload = chunkEntries.map(x => x.lesson);
+
         const { data, error } = await adminSupabase
           .from('lessons')
-          .upsert(chunk, { onConflict: 'group_id,lesson_date,schedule_id' })
-          .select('id');
+          .upsert(chunkPayload, { onConflict: 'group_id,lesson_date,schedule_id' })
+          .select('id, group_id, lesson_date, schedule_id');
 
         if (error) {
-          console.error('Chunk insert error:', error);
+          console.error('Chunk upsert error:', error);
           return NextResponse.json({ error: 'Saqlashda xato: ' + error.message }, { status: 500 });
-        } else if (data) {
-          for (let j = 0; j < data.length; j++) {
-            const originalRows = uniqueLessons[i + j].rows;
-            for (const r of originalRows) {
-              success.push({ row: r, id: data[j].id });
-            }
+        }
+
+        const returnedByKey = new Map();
+        for (const d of (data || [])) {
+          returnedByKey.set(`${d.group_id}_${d.lesson_date}_${d.schedule_id}`, d.id);
+        }
+
+        for (const entry of chunkEntries) {
+          const key = `${entry.lesson.group_id}_${entry.lesson.lesson_date}_${entry.lesson.schedule_id}`;
+          const savedId = returnedByKey.get(key) || null;
+          for (const r of entry.rows) {
+            success.push({ row: r, id: savedId });
           }
         }
       }
     }
 
-    console.log(`Import finished! Success: ${success.length}, Failed: ${failed.length}`);
-    return NextResponse.json({ success, failed });
+    // 5B. Handle schedule_id IS NULL rows cleanly against partial unique index
+    for (const entry of withoutSchedule) {
+      const les = entry.lesson;
+      const { data: existingNull } = await adminSupabase
+        .from('lessons')
+        .select('id')
+        .eq('group_id', les.group_id)
+        .eq('lesson_date', les.lesson_date)
+        .is('schedule_id', null)
+        .maybeSingle();
 
+      if (existingNull) {
+        const { error: updErr } = await adminSupabase
+          .from('lessons')
+          .update({
+            title: les.title,
+            start_time: les.start_time,
+            end_time: les.end_time,
+            lesson_type: les.lesson_type,
+          })
+          .eq('id', existingNull.id);
+
+        if (updErr) {
+          for (const r of entry.rows) {
+            failed.push({ row: r, reason: updErr.message });
+          }
+        } else {
+          for (const r of entry.rows) {
+            success.push({ row: r, id: existingNull.id });
+          }
+        }
+      } else {
+        const { data: insertedNull, error: insErr } = await adminSupabase
+          .from('lessons')
+          .insert(les)
+          .select('id')
+          .single();
+
+        if (insErr) {
+          for (const r of entry.rows) {
+            failed.push({ row: r, reason: insErr.message });
+          }
+        } else {
+          for (const r of entry.rows) {
+            success.push({ row: r, id: insertedNull.id });
+          }
+        }
+      }
+    }
+
+    return NextResponse.json({ success, failed });
   } catch (err) {
     console.error('Lesson import xatosi:', err);
     return NextResponse.json({ error: 'Server xatosi: ' + err.message }, { status: 500 });

@@ -1,29 +1,52 @@
 import { NextResponse } from 'next/server';
-import { supabaseAdmin } from '@/lib/supabase-admin';
-import { supabase } from '@/lib/supabase'; // We'd ideally check user session here, but for now we'll fetch via admin
+import { getSupabaseAdmin } from '@/lib/supabase-admin';
+import { checkSysAdminAuth } from '@/lib/auth_check';
 
 export async function GET(request) {
   try {
-    // In a real app, verify the user session/role from cookies before allowing access
-    // const { data: { session } } = await supabase.auth.getSession();
-    // if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    const auth = await checkSysAdminAuth(request);
+    if (auth.error) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status });
+    }
 
     const url = new URL(request.url);
-    const limit = parseInt(url.searchParams.get('limit') || '50');
+    const rawLimit = parseInt(url.searchParams.get('limit') || '100', 10);
+    const limit = Number.isFinite(rawLimit) ? Math.min(Math.max(rawLimit, 1), 500) : 100;
 
-    // Fetch the latest security events
-    const { data, error } = await supabaseAdmin
-      .from('security_events')
-      .select('*')
-      .order('created_at', { ascending: false })
-      .limit(limit);
+    const supabaseAdmin = getSupabaseAdmin();
 
-    if (error) {
-      console.error('Fetch SOC events error:', error);
+    const [eventsRes, totalRes, failedRes, alertRes] = await Promise.all([
+      supabaseAdmin
+        .from('security_events')
+        .select('*')
+        .order('created_at', { ascending: false })
+        .limit(limit),
+      supabaseAdmin
+        .from('security_events')
+        .select('*', { count: 'exact', head: true }),
+      supabaseAdmin
+        .from('security_events')
+        .select('*', { count: 'exact', head: true })
+        .eq('event_type', 'login_failed'),
+      supabaseAdmin
+        .from('security_events')
+        .select('*', { count: 'exact', head: true })
+        .in('severity', ['HIGH', 'CRITICAL']),
+    ]);
+
+    if (eventsRes.error) {
+      console.error('Fetch SOC events error:', eventsRes.error);
       return NextResponse.json({ error: 'Failed to fetch events' }, { status: 500 });
     }
 
-    return NextResponse.json({ data });
+    return NextResponse.json({
+      data: eventsRes.data || [],
+      stats: {
+        total: totalRes.count || 0,
+        failed: failedRes.count || 0,
+        alerts: alertRes.count || 0,
+      },
+    });
   } catch (err) {
     console.error('SOC API Error:', err);
     return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 });

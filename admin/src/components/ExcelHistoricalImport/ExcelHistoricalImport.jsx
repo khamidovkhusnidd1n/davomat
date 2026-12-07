@@ -5,7 +5,7 @@ import * as XLSX from 'xlsx';
 import { Upload, FileSpreadsheet, X, CheckCircle, AlertCircle, Loader, Download } from 'lucide-react';
 import styles from './ExcelHistoricalImport.module.css';
 
-export default function ExcelHistoricalImport({ isOpen, onClose, onSuccess }) {
+export default function ExcelHistoricalImport({ isOpen, onClose, onSuccess, academicYear = '2025-2026' }) {
   const [step, setStep] = useState(1);
   const [parsedData, setParsedData] = useState([]);
   const [importing, setImporting] = useState(false);
@@ -20,6 +20,7 @@ export default function ExcelHistoricalImport({ isOpen, onClose, onSuccess }) {
     setImporting(false);
     setResult(null);
     setFileName('');
+    if (fileRef.current) fileRef.current.value = '';
   };
 
   const handleClose = () => {
@@ -39,18 +40,24 @@ export default function ExcelHistoricalImport({ isOpen, onClose, onSuccess }) {
     setFileName(file.name);
     const reader = new FileReader();
     reader.onload = (e) => {
-      const wb = XLSX.read(e.target.result, { type: 'binary' });
-      const ws = wb.Sheets[wb.SheetNames[0]];
-      
-      const rows = XLSX.utils.sheet_to_json(ws, { defval: "", raw: false });
-      
-      if (rows.length === 0) {
-        alert("Fayl bo'sh yoki noto'g'ri formatda.");
-        return;
-      }
+      try {
+        const wb = XLSX.read(e.target.result, { type: 'binary' });
+        const ws = wb.Sheets[wb.SheetNames[0]];
+        const rows = XLSX.utils.sheet_to_json(ws, { defval: '', raw: false });
 
-      setParsedData(rows);
-      setStep(2);
+        if (rows.length === 0) {
+          alert("Fayl bo'sh yoki noto'g'ri formatda.");
+          return;
+        }
+
+        setParsedData(rows);
+        setStep(2);
+      } catch (err) {
+        alert("Faylni o'qishda xatolik yuz berdi: " + err.message);
+      }
+    };
+    reader.onerror = () => {
+      alert("Faylni o'qib bo'lmadi");
     };
     reader.readAsBinaryString(file);
   }, []);
@@ -67,16 +74,21 @@ export default function ExcelHistoricalImport({ isOpen, onClose, onSuccess }) {
       const { data: { session } } = await supabase.auth.getSession();
       const res = await fetch('/api/teachers/import-historical', {
         method: 'POST',
-        headers: { 
+        headers: {
           'Content-Type': 'application/json',
           'Authorization': session?.access_token ? `Bearer ${session.access_token}` : ''
         },
         body: JSON.stringify({
-          historicalData: parsedData
+          historicalData: parsedData,
+          academicYear
         }),
       });
 
       const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.message || data.error || 'Importda xatolik yuz berdi');
+      }
+
       setResult(data);
       setStep(3);
       if (data.success?.length > 0) onSuccess?.();
@@ -95,7 +107,7 @@ export default function ExcelHistoricalImport({ isOpen, onClose, onSuccess }) {
         <div className={styles.header}>
           <div className={styles.titleRow}>
             <FileSpreadsheet size={22} className={styles.titleIcon} />
-            <h2>Eski soatlarni yuklash (Baza)</h2>
+            <h2>Eski soatlarni yuklash ({academicYear})</h2>
           </div>
           <button className={styles.closeBtn} onClick={handleClose}><X size={18} /></button>
         </div>
@@ -107,7 +119,7 @@ export default function ExcelHistoricalImport({ isOpen, onClose, onSuccess }) {
               Avval Shablonni Yuklab Oling
             </a>
 
-            <div 
+            <div
               className={`${styles.dropZone} ${dragOver ? styles.dragOver : ''}`}
               onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
               onDragLeave={() => setDragOver(false)}
@@ -117,8 +129,8 @@ export default function ExcelHistoricalImport({ isOpen, onClose, onSuccess }) {
               <Upload size={32} className={styles.uploadIcon} />
               <p>Faylni bu yerga tashlang yoki tanlang</p>
               <span>.xlsx, .xls, .csv</span>
-              <input 
-                type="file" 
+              <input
+                type="file"
                 ref={fileRef}
                 className={styles.fileInput}
                 accept=".xlsx, .xls, .csv"
@@ -131,19 +143,19 @@ export default function ExcelHistoricalImport({ isOpen, onClose, onSuccess }) {
         {step === 2 && (
           <div style={{ textAlign: 'center' }}>
             <p style={{ marginBottom: '16px', fontSize: '1.1rem' }}>
-              <strong>{fileName}</strong> tayyor. <br/>
-              Jami <strong>{parsedData.length}</strong> ta qator topildi.
+              <strong>{fileName}</strong> tayyor. <br />
+              O'quv yili: <strong>{academicYear}</strong> | Jami <strong>{parsedData.length}</strong> ta qator topildi.
             </p>
             <div style={{ display: 'flex', gap: '12px', justifyContent: 'center' }}>
-              <button 
-                className="btn btn-secondary" 
+              <button
+                className="btn btn-secondary"
                 onClick={reset}
                 disabled={importing}
               >
                 Bekor qilish
               </button>
-              <button 
-                className="btn btn-primary" 
+              <button
+                className="btn btn-primary"
                 onClick={handleImport}
                 disabled={importing}
                 style={{ display: 'flex', alignItems: 'center', gap: '8px' }}
@@ -162,7 +174,7 @@ export default function ExcelHistoricalImport({ isOpen, onClose, onSuccess }) {
             ) : (
               <AlertCircle size={48} className={styles.successIcon} style={{ color: '#ef4444' }} />
             )}
-            
+
             <h3>Natija</h3>
             <p>{result.message}</p>
 
@@ -173,7 +185,7 @@ export default function ExcelHistoricalImport({ isOpen, onClose, onSuccess }) {
               <div className={styles.errors}>
                 ❌ Xatoliklar: {result.errors?.length || 0} ta
               </div>
-              
+
               {result.errors?.length > 0 && (
                 <ul className={styles.errorList}>
                   {result.errors.slice(0, 5).map((e, i) => (
@@ -186,8 +198,8 @@ export default function ExcelHistoricalImport({ isOpen, onClose, onSuccess }) {
               )}
             </div>
 
-            <button 
-              className="btn btn-primary" 
+            <button
+              className="btn btn-primary"
               style={{ marginTop: '20px', width: '100%' }}
               onClick={handleClose}
             >

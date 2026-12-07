@@ -20,6 +20,7 @@ export default function ExcelGroupsImport({ isOpen, onClose, organizationId, onS
     setImporting(false);
     setResult(null);
     setFileName('');
+    if (fileRef.current) fileRef.current.value = '';
   };
 
   const handleClose = () => {
@@ -39,26 +40,37 @@ export default function ExcelGroupsImport({ isOpen, onClose, organizationId, onS
     setFileName(file.name);
     const reader = new FileReader();
     reader.onload = (e) => {
-      const wb = XLSX.read(e.target.result, { type: 'binary' });
-      const ws = wb.Sheets[wb.SheetNames[0]];
-      const json = XLSX.utils.sheet_to_json(ws, { defval: '' });
-      
-      const normalized = json.map(row => {
-        const obj = {};
-        for (const [k, v] of Object.entries(row)) {
-          const cleanKey = k.toLowerCase().trim().replace(/\s+/g, '_');
-          obj[cleanKey] = String(v).trim();
+      try {
+        const wb = XLSX.read(e.target.result, { type: 'binary' });
+        const ws = wb.Sheets[wb.SheetNames[0]];
+        const json = XLSX.utils.sheet_to_json(ws, { defval: '' });
+        
+        const normalized = json.map(row => {
+          const obj = {};
+          for (const [k, v] of Object.entries(row)) {
+            const cleanKey = k.toLowerCase().trim().replace(/\s+/g, '_');
+            obj[cleanKey] = String(v).trim();
+          }
+          return obj;
+        }).filter(row => row.guruh_nomi || row.guruh);
+
+        if (normalized.length === 0) {
+          alert('Fayl ichidan guruh ma\'lumotlari topilmadi.\nIltimos, shablonni yuklab olib, to\'ldirib ko\'ring.');
+          reset();
+          return;
         }
-        return obj;
-      }).filter(row => row.guruh_nomi || row.guruh);
 
-      if (normalized.length === 0) {
-        alert('Fayl ichidan guruh ma\'lumotlari topilmadi.\nIltimos, shablonni yuklab olib, to\'ldirib ko\'ring.');
-        return;
+        setParsedData(normalized);
+        setStep(2);
+      } catch (err) {
+        console.error(err);
+        alert("Faylni o'qishda xatolik: " + err.message);
+        reset();
       }
-
-      setParsedData(normalized);
-      setStep(2);
+    };
+    reader.onerror = () => {
+      alert("Faylni o'qib bo'lmadi.");
+      reset();
     };
     reader.readAsBinaryString(file);
   }, []);
@@ -85,7 +97,17 @@ export default function ExcelGroupsImport({ isOpen, onClose, organizationId, onS
         }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setResult({
+          error: data.error || `Server xatosi (${res.status})`,
+          success: [],
+          failed: [],
+        });
+        setStep(3);
+        return;
+      }
+
       setResult(data);
       setStep(3);
       if (data.success?.length > 0) onSuccess?.();
@@ -107,7 +129,7 @@ export default function ExcelGroupsImport({ isOpen, onClose, organizationId, onS
             <FileSpreadsheet size={22} className={styles.titleIcon} />
             <h2>Excel orqali Guruhlar va Talabalar Importi</h2>
           </div>
-          <button className={styles.closeBtn} onClick={handleClose}><X size={18} /></button>
+          <button type="button" className={styles.closeBtn} onClick={handleClose}><X size={18} /></button>
         </div>
 
         {/* Steps */}
@@ -165,7 +187,7 @@ export default function ExcelGroupsImport({ isOpen, onClose, organizationId, onS
               <div className={styles.previewMeta}>
                 <span className={styles.fileChip}><FileSpreadsheet size={14} />{fileName}</span>
                 <span className={styles.countChip}>{parsedData.length} ta qator topildi</span>
-                <button className={styles.changeFile} onClick={() => { reset(); }}>Faylni almashtirish</button>
+                <button type="button" className={styles.changeFile} onClick={reset}>Faylni almashtirish</button>
               </div>
 
               <div className={styles.tableWrapper}>
@@ -206,6 +228,7 @@ export default function ExcelGroupsImport({ isOpen, onClose, organizationId, onS
               </div>
 
               <button
+                type="button"
                 className="btn btn-primary"
                 style={{ width: '100%', marginTop: 16 }}
                 onClick={handleImport}
@@ -223,14 +246,23 @@ export default function ExcelGroupsImport({ isOpen, onClose, organizationId, onS
           {step === 3 && result && (
             <div className={styles.resultSection}>
               <div className={styles.resultSummary}>
-                <div className={styles.resultCard} data-type="success">
-                  <CheckCircle size={32} />
-                  <span>{result.success?.length || 0} ta muvaffaqiyatli</span>
-                </div>
-                <div className={styles.resultCard} data-type="failed">
-                  <AlertCircle size={32} />
-                  <span>{result.failed?.length || 0} ta xatolik</span>
-                </div>
+                {result.error ? (
+                  <div className={styles.resultCard} data-type="failed" style={{ flex: '1 1 100%' }}>
+                    <AlertCircle size={32} />
+                    <span style={{ color: 'var(--error)' }}>{result.error}</span>
+                  </div>
+                ) : (
+                  <>
+                    <div className={styles.resultCard} data-type="success">
+                      <CheckCircle size={32} />
+                      <span>{result.success?.length || 0} ta muvaffaqiyatli</span>
+                    </div>
+                    <div className={styles.resultCard} data-type="failed">
+                      <AlertCircle size={32} />
+                      <span>{result.failed?.length || 0} ta xatolik</span>
+                    </div>
+                  </>
+                )}
               </div>
 
               {result.failed?.length > 0 && (
@@ -238,7 +270,7 @@ export default function ExcelGroupsImport({ isOpen, onClose, organizationId, onS
                   <h4>Qo'shilmaganlar:</h4>
                   {result.failed.map((f, i) => {
                     const groupName = f.row?.['Guruh Nomi'] || f.row?.['guruh_nomi'] || f.row?.['Guruh'] || f.row?.['guruh'] || 'Noma\'lum';
-                    const studentName = f.row?.['Talaba F.I.Sh'] || f.row?.['talaba_fish'] || f.row?.['O\'quvchi'] || f.row?.['o\'quvchi'] || f.row?.['Ism'] || f.row?.['ism'] || '';
+                    const studentName = f.row?.['Talaba F.I.Sh'] || f.row?.['talaba_f.i.sh'] || f.row?.['talaba_fish'] || f.row?.['O\'quvchi'] || f.row?.['o\'quvchi'] || f.row?.['Ism'] || f.row?.['ism'] || '';
                     return (
                       <div key={i} className={styles.failedItem}>
                         <span>{groupName} {studentName ? `- ${studentName}` : ''}</span>
@@ -250,8 +282,8 @@ export default function ExcelGroupsImport({ isOpen, onClose, organizationId, onS
               )}
 
               <div className={styles.resultActions}>
-                <button className="btn btn-secondary" onClick={reset}>Yana import qilish</button>
-                <button className="btn btn-primary" onClick={handleClose}>Yopish</button>
+                <button type="button" className="btn btn-secondary" onClick={reset}>Yana import qilish</button>
+                <button type="button" className="btn btn-primary" onClick={handleClose}>Yopish</button>
               </div>
             </div>
           )}

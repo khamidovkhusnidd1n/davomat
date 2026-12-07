@@ -5,6 +5,7 @@ import { Search, Plus, Trash2, Edit2, Clock, FileSpreadsheet, RefreshCw, Chevron
 import ScheduleModal from './ScheduleModal';
 import LessonModal from './LessonModal';
 import ExcelImportSchedule from '@/components/ExcelImportSchedule/ExcelImportSchedule';
+import { getTashkentTodayStr, isLessonFinished } from '@/lib/academicHours';
 
 import styles from './page.module.css';
 
@@ -27,6 +28,7 @@ export default function SchedulesPage() {
   const [showImport, setShowImport] = useState(false);
   const [editingSchedule, setEditingSchedule] = useState(null);
   const [userRole, setUserRole] = useState(null);
+  const [organizationId, setOrganizationId] = useState('');
 
   // Timetable states
   const [selectedGroupId, setSelectedGroupId] = useState('');
@@ -42,9 +44,6 @@ export default function SchedulesPage() {
   const [showDatePicker, setShowDatePicker] = useState(false);
   const [datePickerValue, setDatePickerValue] = useState('');
   const datePickerRef = useRef(null);
-
-  // Fake organizationId hozircha
-  const organizationId = '11111111-1111-1111-1111-111111111111';
 
   useEffect(() => {
     fetchData();
@@ -74,12 +73,17 @@ export default function SchedulesPage() {
       if (!silent) setLoading(true);
       const { data: { user } } = await supabase.auth.getUser();
       if (user) {
-        const { data: userData } = await supabase.from('users').select('role').eq('id', user.id).single();
+        const { data: userData } = await supabase
+          .from('users')
+          .select('role, organization_id')
+          .eq('id', user.id)
+          .single();
         if (userData) {
           setUserRole(userData.role);
+          if (userData.organization_id) setOrganizationId(userData.organization_id);
         }
       }
-      
+
       const [schedulesRes, groupsRes] = await Promise.all([
         supabase
           .from('schedules')
@@ -97,12 +101,13 @@ export default function SchedulesPage() {
           `)
           .order('day_of_week', { ascending: true })
           .order('start_time', { ascending: true }),
-        supabase.from('groups').select('id, name, course_name, education_type').eq('status', 'active')
+        supabase.from('groups').select('id, name, course_name, education_type, status').order('name')
       ]);
-      
+
       if (schedulesRes.error) throw schedulesRes.error;
+      if (groupsRes.error) throw groupsRes.error;
       setSchedules(schedulesRes.data || []);
-      const fetchedGroups = groupsRes.data || [];
+      const fetchedGroups = (groupsRes.data || []).filter(g => g.status !== 'archived');
       setGroups(fetchedGroups);
       if (fetchedGroups.length > 0 && !selectedGroupId) {
         setSelectedGroupId(fetchedGroups[0].id);
@@ -175,80 +180,13 @@ export default function SchedulesPage() {
   }
 
   const handleDeleteLesson = async (id) => {
-    if (!confirm("Ushbu darsni o'chirishni xohlaysizmi?")) return;
+    if (!confirm("Ushbu darsni o'chirishni xohlaysizmi? Darsga tegishli barcha davomat yozuvlari ham o'chiriladi!")) return;
     try {
       const { error } = await supabase.from('lessons').delete().eq('id', id);
       if (error) throw error;
       fetchWeeklyLessons();
     } catch (err) {
       alert("Xato: " + err.message);
-    }
-  };
-
-  const handleDelete = async (id) => {
-    if (!confirm('Rostdan ham o\'chirasizmi?')) return;
-    try {
-      const { error } = await supabase.from('schedules').delete().eq('id', id);
-      if (error) throw error;
-      fetchData(true);
-    } catch (err) {
-      alert(err.message);
-    }
-  };
-
-  const handleGenerateLessons = async (sch) => {
-    if (!confirm(`"${DAYS[sch.day_of_week]}" uchun keyingi 16 haftalik darslarni yaratishni xohlaysizmi?`)) return;
-    try {
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      const targetJsDay = sch.day_of_week % 7;
-      const todayJs = today.getDay();
-      let daysUntilTarget = (targetJsDay - todayJs + 7) % 7;
-      const startDate = new Date(today);
-      startDate.setDate(startDate.getDate() + daysUntilTarget);
-
-      const lessonDates = [];
-      for (let week = 0; week < 16; week++) {
-        const d = new Date(startDate);
-        d.setDate(d.getDate() + week * 7);
-        const year = d.getFullYear();
-        const month = String(d.getMonth() + 1).padStart(2, '0');
-        const day = String(d.getDate()).padStart(2, '0');
-        const dateStr = `${year}-${month}-${day}`;
-        const start = sch.start_time?.substring(0, 5) || '09:00';
-        const end = sch.end_time?.substring(0, 5) || '13:00';
-        const title = `${start}-${end} | ${sch.subjects?.name || ''}`;
-        lessonDates.push({
-          group_id: sch.group_id,
-          lesson_date: dateStr,
-          title,
-          start_time: sch.start_time || null,
-          end_time: sch.end_time || null,
-          teacher_id: sch.teacher_id || null,
-          subject_id: sch.subject_id || null,
-          schedule_id: sch.id,
-          lesson_type: 'practice',
-        });
-      }
-
-      const { data: existing } = await supabase
-        .from('lessons')
-        .select('lesson_date')
-        .eq('group_id', sch.group_id)
-        .eq('schedule_id', sch.id);
-
-      const existingDates = new Set((existing || []).map(l => l.lesson_date));
-      const toInsert = lessonDates.filter(l => !existingDates.has(l.lesson_date));
-
-      if (toInsert.length === 0) {
-        alert('Bu jadval uchun darslar allaqachon yaratilgan!');
-        return;
-      }
-      const { error } = await supabase.from('lessons').insert(toInsert);
-      if (error) throw error;
-      alert(`✅ ${toInsert.length} ta dars muvaffaqiyatli yaratildi!`);
-    } catch (err) {
-      alert('Xato: ' + err.message);
     }
   };
 
@@ -260,6 +198,15 @@ export default function SchedulesPage() {
     const typeMatch = !educationType || g.education_type === educationType;
     return nameMatch && typeMatch;
   });
+
+  useEffect(() => {
+    if (filteredGroups.length > 0 && !filteredGroups.some(g => g.id === selectedGroupId)) {
+      setSelectedGroupId(filteredGroups[0].id);
+    } else if (filteredGroups.length === 0 && selectedGroupId) {
+      setSelectedGroupId('');
+      setWeeklyLessons([]);
+    }
+  }, [search, educationType, groups, selectedGroupId]);
 
   const handleWeekLabelClick = () => {
     const monday = getMonday(currentDate);
@@ -341,6 +288,7 @@ export default function SchedulesPage() {
             <option value="">— Hammasi —</option>
             <option value="qayta_tayyorlov">Qayta tayyorlov</option>
             <option value="malaka_oshirish">Malaka oshirish</option>
+            <option value="otm">OTM</option>
           </select>
 
           <label style={{ fontWeight: '600', color: 'var(--text-primary)' }}>Guruh:</label>
@@ -428,7 +376,7 @@ export default function SchedulesPage() {
             daysArray.push(d);
           }
 
-          const todayStr = formatDateStr(new Date());
+          const todayStr = getTashkentTodayStr();
 
           return (
             <div className={styles.timetableGrid}>
@@ -465,14 +413,8 @@ export default function SchedulesPage() {
                           const end = lesson.end_time?.substring(0, 5) || parsedEnd || '13:00';
                           const subjectName = lesson.subjects?.name || parts[1] || parts[0] || 'Dars';
 
-                          // Check if lesson is finished
-                          let isFinished = false;
-                          if (lesson.lesson_date && end) {
-                            const [yr, mo, dy] = lesson.lesson_date.split('-').map(Number);
-                            const [hr, mn] = end.split(':').map(Number);
-                            const lessonEnd = new Date(yr, mo - 1, dy, hr, mn, 0);
-                            isFinished = new Date() > lessonEnd;
-                          }
+                          // Check if lesson is finished (Asia/Tashkent)
+                          const isFinished = isLessonFinished(lesson.lesson_date, end);
 
                           return (
                             <div key={lesson.id} className={`${styles.timetableLessonCard} ${lesson.lesson_type === 'theory' ? styles.theory : ''} ${isFinished ? styles.finished : ''}`}>

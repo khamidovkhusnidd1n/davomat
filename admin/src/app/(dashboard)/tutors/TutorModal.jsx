@@ -32,11 +32,19 @@ export default function TutorModal({ isOpen, onClose, tutor, organizationId, onS
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    const trimmedName = (formData.full_name || '').trim();
+    if (!trimmedName) return alert('F.I.Sh kiritilishi shart');
+    if (formData.password && formData.password.length < 6) {
+      return alert("Parol kamida 6 ta belgidan iborat bo'lishi kerak");
+    }
     setLoading(true);
 
     try {
       const payload = {
         ...formData,
+        full_name: trimmedName,
+        phone: (formData.phone || '').trim(),
+        email: (formData.email || '').trim(),
         role: 'nazoratchi',
         organization_id: organizationId,
       };
@@ -69,8 +77,8 @@ export default function TutorModal({ isOpen, onClose, tutor, organizationId, onS
 
   const footer = (
     <>
-      <button className="btn btn-secondary" onClick={onClose} disabled={loading}>Bekor qilish</button>
-      <button className="btn btn-primary" onClick={handleSubmit} disabled={loading}>
+      <button type="button" className="btn btn-secondary" onClick={onClose} disabled={loading}>Bekor qilish</button>
+      <button type="submit" form="tutor-modal-form" className="btn btn-primary" disabled={loading}>
         {loading ? 'Saqlanmoqda...' : 'Saqlash'}
       </button>
     </>
@@ -82,8 +90,9 @@ export default function TutorModal({ isOpen, onClose, tutor, organizationId, onS
       onClose={onClose}
       title={isEdit ? "Nazoratchini tahrirlash" : "Yangi nazoratchi qo'shish"}
       footer={footer}
+      disableClose={loading}
     >
-      <form className={styles.form} onSubmit={handleSubmit}>
+      <form id="tutor-modal-form" className={styles.form} onSubmit={handleSubmit}>
         <div className="form-group">
           <label>F.I.Sh *</label>
           <input 
@@ -122,7 +131,7 @@ export default function TutorModal({ isOpen, onClose, tutor, organizationId, onS
             className="input" 
             value={formData.password}
             onChange={e => setFormData({...formData, password: e.target.value})}
-            placeholder={isEdit ? '••••••••' : 'Standart parol: 123456'}
+            placeholder={isEdit ? '••••••••' : "Bo'sh qoldirsa avtomatik yaratiladi"}
             required={false}
             minLength={6}
           />

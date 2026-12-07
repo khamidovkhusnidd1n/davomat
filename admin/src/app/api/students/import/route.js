@@ -1,21 +1,42 @@
-import { createClient } from '@supabase/supabase-js';
+import { getSupabaseAdmin } from '@/lib/supabase-admin';
 import { checkAdminAuth } from '@/lib/auth_check';
-
-// Service Role key kerak — bu faqat server-side ishlaydi
-const supabaseAdmin = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL,
-  process.env.SUPABASE_SERVICE_ROLE_KEY  // Service Role Key (maxfiy)
-);
 
 export async function POST(request) {
   try {
-    const auth = await checkAdminAuth(request);
+    const auth = await checkAdminAuth(request, ['sysadmin', 'admin', 'academic']);
     if (auth.error) return Response.json({ error: auth.error }, { status: auth.status });
 
-    const { students, groupId, organizationId } = await request.json();
+    const body = await request.json();
+    const { students, groupId, organizationId } = body || {};
 
-    if (!students || !groupId || !organizationId) {
-      return Response.json({ error: 'students, groupId, organizationId kerak' }, { status: 400 });
+    if (!Array.isArray(students) || students.length === 0 || !groupId) {
+      return Response.json({ error: 'students massivi va groupId kerak' }, { status: 400 });
+    }
+
+    if (students.length > 1000) {
+      return Response.json({ error: 'Bir vaqtda ko\'pi bilan 1000 ta tinglovchi import qilish mumkin' }, { status: 400 });
+    }
+
+    const targetOrgId = auth.role === 'sysadmin' ? (organizationId || auth.organizationId) : auth.organizationId;
+    if (!targetOrgId) {
+      return Response.json({ error: 'organizationId kerak' }, { status: 400 });
+    }
+
+    const supabaseAdmin = getSupabaseAdmin();
+
+    // Verify group belongs to target organization
+    const { data: groupData, error: groupErr } = await supabaseAdmin
+      .from('groups')
+      .select('id, organization_id')
+      .eq('id', groupId)
+      .single();
+
+    if (groupErr || !groupData) {
+      return Response.json({ error: 'Guruh topilmadi' }, { status: 404 });
+    }
+
+    if (auth.role !== 'sysadmin' && groupData.organization_id !== targetOrgId) {
+      return Response.json({ error: 'Boshqa tashkilot guruhiga ruxsat yo\'q' }, { status: 403 });
     }
 
     const results = { success: [], failed: [] };
@@ -28,14 +49,13 @@ export async function POST(request) {
         continue;
       }
 
-      // 1) auth.users yaratish (email yoki phone orqali)
       const words = full_name.toLowerCase().trim().split(/\s+/);
-      const loginBase = (words[0] + (words[1] ? '_' + words[1] : '')).replace(/[^a-z0-9_]/g, '');
+      const loginBase = ((words[0] || 'student') + (words[1] ? '_' + words[1] : '')).replace(/[^a-z0-9_]/g, '') || 'student';
       const uniqueSuffix = Math.floor(Math.random() * 10000);
-      
+
       const finalLogin = email?.trim() || `${loginBase}_${uniqueSuffix}`;
       const authEmail = finalLogin.includes('@') ? finalLogin : `${finalLogin}@app.local`;
-      const tempPassword = '123456'; // Default parol
+      const tempPassword = '123456';
 
       const { data: authData, error: authError } = await supabaseAdmin.auth.admin.createUser({
         email: authEmail,
@@ -50,24 +70,21 @@ export async function POST(request) {
 
       const userId = authData.user.id;
 
-      // 2) public.users yaratish
       const { error: userError } = await supabaseAdmin.from('users').insert({
         id: userId,
-        organization_id: organizationId,
+        organization_id: targetOrgId,
         full_name: full_name.trim(),
-        email: finalLogin, // Generated loginni ko'rinishi uchun public.users ga saqlaymiz
+        email: finalLogin,
         phone: phone?.trim() || null,
         role: 'student',
       });
 
       if (userError) {
-        // Rollback: auth user o'chir
         await supabaseAdmin.auth.admin.deleteUser(userId);
         results.failed.push({ full_name, reason: userError.message });
         continue;
       }
 
-      // 3) public.students yaratish
       const { error: studentError } = await supabaseAdmin.from('students').insert({
         user_id: userId,
         group_id: groupId,
@@ -75,7 +92,6 @@ export async function POST(request) {
       });
 
       if (studentError) {
-        // Rollback
         await supabaseAdmin.from('users').delete().eq('id', userId);
         await supabaseAdmin.auth.admin.deleteUser(userId);
         results.failed.push({ full_name, reason: studentError.message });
@@ -90,7 +106,6 @@ export async function POST(request) {
       success: results.success,
       failed: results.failed,
     });
-
   } catch (err) {
     console.error('Import error:', err);
     return Response.json({ error: err.message }, { status: 500 });

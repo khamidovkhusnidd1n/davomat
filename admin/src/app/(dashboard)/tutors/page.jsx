@@ -5,6 +5,8 @@ import { Search, Plus, Trash2, Edit2 } from 'lucide-react';
 import TutorModal from './TutorModal';
 import styles from './page.module.css';
 
+const TUTORS_ALLOWED_ROLES = ['sysadmin', 'admin', 'director'];
+
 export default function TutorsPage() {
   const [tutors, setTutors] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -22,14 +24,27 @@ export default function TutorsPage() {
     try {
       setLoading(true);
       const { data: { user } } = await supabase.auth.getUser();
-      if (user) {
-        const { data: userData } = await supabase.from('users').select('organization_id, role').eq('id', user.id).single();
-        if (userData) {
-          setOrganizationId(userData.organization_id);
-          setUserRole(userData.role);
-        }
+      if (!user) {
+        setUserRole(null);
+        setTutors([]);
+        return;
       }
-      
+
+      const { data: userData } = await supabase
+        .from('users')
+        .select('organization_id, role')
+        .eq('id', user.id)
+        .single();
+
+      if (!userData || !TUTORS_ALLOWED_ROLES.includes(userData.role)) {
+        setUserRole(userData?.role || null);
+        setTutors([]);
+        return;
+      }
+
+      setOrganizationId(userData.organization_id);
+      setUserRole(userData.role);
+
       // Fetch nazoratchilar and their assigned groups
       const { data, error } = await supabase
         .from('users')
@@ -42,7 +57,7 @@ export default function TutorsPage() {
           groups!groups_nazoratchi_id_fkey ( name, course_name )
         `)
         .eq('role', 'nazoratchi');
-      
+
       if (error) throw error;
       setTutors(data || []);
     } catch (error) {
@@ -58,7 +73,7 @@ export default function TutorsPage() {
       const { data: { session } } = await supabase.auth.getSession();
       const res = await fetch('/api/users', {
         method: 'DELETE',
-        headers: { 
+        headers: {
           'Content-Type': 'application/json',
           'Authorization': session?.access_token ? `Bearer ${session.access_token}` : ''
         },
@@ -74,24 +89,28 @@ export default function TutorsPage() {
     }
   };
 
-  const filteredTutors = tutors.filter(t => 
-    t.full_name?.toLowerCase().includes(search.toLowerCase()) || 
-    t.phone?.includes(search)
-  );
+  if (loading) {
+    return <div className={styles.loading} style={{ padding: '2rem', textAlign: 'center' }}>Yuklanmoqda...</div>;
+  }
 
-  if (userRole === 'academic') {
+  if (!TUTORS_ALLOWED_ROLES.includes(userRole)) {
     return <div style={{ padding: '2rem', textAlign: 'center' }}>Sizda ushbu sahifaga kirish huquqi yo'q.</div>;
   }
+
+  const filteredTutors = tutors.filter(t =>
+    t.full_name?.toLowerCase().includes(search.toLowerCase()) ||
+    t.phone?.includes(search)
+  );
 
   return (
     <div className={styles.container}>
       <div className={styles.header}>
         <div className={styles.searchWrapper}>
           <Search size={20} className={styles.searchIcon} />
-          <input 
-            type="text" 
-            placeholder="Nazoratchi ismi yoki telefon..." 
-            className="input" 
+          <input
+            type="text"
+            placeholder="Nazoratchi ismi yoki telefon..."
+            className="input"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
@@ -104,59 +123,55 @@ export default function TutorsPage() {
       </div>
 
       <div className={`card ${styles.tableCard}`}>
-        {loading ? (
-          <div className={styles.loading}>Yuklanmoqda...</div>
-        ) : (
-          <div className={styles.tableResponsive}>
-            <table className={styles.table}>
-              <thead>
+        <div className={styles.tableResponsive}>
+          <table className={styles.table}>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>F.I.Sh</th>
+                <th>Guruhlari</th>
+                <th>Telefon</th>
+                <th>Login</th>
+                <th>Qo'shilgan sana</th>
+                {(userRole === 'sysadmin' || userRole === 'admin') && <th>Amallar</th>}
+              </tr>
+            </thead>
+            <tbody>
+              {filteredTutors.length === 0 ? (
                 <tr>
-                  <th>#</th>
-                  <th>F.I.Sh</th>
-                  <th>Guruhlari</th>
-                  <th>Telefon</th>
-                   <th>Login</th>
-                  <th>Qo'shilgan sana</th>
-                  {(userRole === 'sysadmin' || userRole === 'admin') && <th>Amallar</th>}
+                  <td colSpan="7" className={styles.emptyText}>Ma'lumot topilmadi</td>
                 </tr>
-              </thead>
-              <tbody>
-                {filteredTutors.length === 0 ? (
-                  <tr>
-                    <td colSpan="7" className={styles.emptyText}>Ma'lumot topilmadi</td>
-                  </tr>
-                ) : (
-                  filteredTutors.map((tutor, index) => (
-                    <tr key={tutor.id}>
-                      <td>{index + 1}</td>
-                      <td>{tutor.full_name || 'Noma\'lum'}</td>
+              ) : (
+                filteredTutors.map((tutor, index) => (
+                  <tr key={tutor.id}>
+                    <td>{index + 1}</td>
+                    <td>{tutor.full_name || "Noma'lum"}</td>
+                    <td>
+                      {tutor.groups && tutor.groups.length > 0
+                        ? tutor.groups.map(g => g.name).join(', ')
+                        : 'Guruhsiz'}
+                    </td>
+                    <td>{tutor.phone || '-'}</td>
+                    <td>{tutor.email || '-'}</td>
+                    <td>{new Date(tutor.created_at).toLocaleDateString('uz-UZ')}</td>
+                    {(userRole === 'sysadmin' || userRole === 'admin') && (
                       <td>
-                        {tutor.groups && tutor.groups.length > 0 
-                          ? tutor.groups.map(g => g.name).join(', ') 
-                          : 'Guruhsiz'}
+                        <div className={styles.actions}>
+                          <button className={styles.actionBtn} onClick={() => { setEditingTutor(tutor); setShowModal(true); }}>
+                            <Edit2 size={16} />
+                          </button>
+                          <button className={`${styles.actionBtn} ${styles.danger}`} onClick={() => handleDelete(tutor.id)}>
+                            <Trash2 size={16} />
+                          </button>
+                        </div>
                       </td>
-                      <td>{tutor.phone || '-'}</td>
-                      <td>{tutor.email || '-'}</td>
-                      <td>{new Date(tutor.created_at).toLocaleDateString('uz-UZ')}</td>
-                       {(userRole === 'sysadmin' || userRole === 'admin') && (
-                        <td>
-                          <div className={styles.actions}>
-                            <button className={styles.actionBtn} onClick={() => { setEditingTutor(tutor); setShowModal(true); }}>
-                              <Edit2 size={16} />
-                            </button>
-                            <button className={`${styles.actionBtn} ${styles.danger}`} onClick={() => handleDelete(tutor.id)}>
-                              <Trash2 size={16} />
-                            </button>
-                          </div>
-                        </td>
-                      )}
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        )}
+                    )}
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
 
       <TutorModal

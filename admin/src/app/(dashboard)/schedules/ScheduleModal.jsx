@@ -1,6 +1,14 @@
 import { useState, useEffect } from 'react';
 import Modal from '@/components/Modal/Modal';
 import { supabase } from '@/lib/supabase';
+import {
+  calculateAcademicHours,
+  isLessonDeducted,
+  teacherMatchesEducationType,
+  getManualSubjectHours,
+  DEFAULT_TEACHER_MAX_HOURS,
+} from '@/lib/academicHours';
+import { fetchAllRows } from '@/lib/supabasePagination';
 import styles from '../students/StudentModal.module.css';
 
 const DAYS = [
@@ -14,7 +22,7 @@ const DAYS = [
 
 export default function ScheduleModal({ isOpen, onClose, schedule, groups, onSuccess }) {
   const isEdit = !!schedule;
-  
+
   const [formData, setFormData] = useState({
     group_id: '',
     day_of_week: 1,
@@ -31,63 +39,64 @@ export default function ScheduleModal({ isOpen, onClose, schedule, groups, onSuc
   useEffect(() => {
     async function loadData() {
       try {
-        const { data: tData } = await supabase
-          .from('teachers')
-          .select(`
-            id, 
-            full_name,
-            max_hours,
-            teacher_subjects(completed_hours)
-          `)
-          .order('full_name');
-        const { data: sData } = await supabase.from('subjects').select('id, name').order('name');
-        
-        if (tData) {
-          const todayStr = new Date(new Date().getTime() + 5 * 60 * 60 * 1000).toISOString().split('T')[0];
-          const teachersWithStats = await Promise.all(tData.map(async (t) => {
-            const { data: lesData } = await supabase
+        const [{ data: tData }, { data: sData }, allLessons] = await Promise.all([
+          supabase
+            .from('teachers')
+            .select(`
+              id,
+              full_name,
+              education_type,
+              max_hours,
+              teacher_subjects(completed_hours, completed_theory_hours, completed_practice_hours)
+            `)
+            .order('full_name'),
+          supabase.from('subjects').select('id, name').order('name'),
+          fetchAllRows(() =>
+            supabase
               .from('lessons')
-              .select('lesson_date, start_time, end_time')
-              .eq('teacher_id', t.id);
-            
-            const manualCompleted = t.teacher_subjects?.reduce((sum, ts) => sum + (ts.completed_hours || 0), 0) || 0;
+              .select('teacher_id, lesson_date, start_time, end_time')
+              .not('teacher_id', 'is', null)
+          ),
+        ]);
 
-            // Soat faqat dars boshlanganidan 1 soat o'tgach ayriladi
-            const now = new Date(new Date().getTime() + 5 * 60 * 60 * 1000); // UZ time
-            const startedLessons = (lesData || []).filter(l => {
-              const start = l.start_time || '09:00';
-              const lessonStart = new Date(`${l.lesson_date}T${start.substring(0, 5)}:00+05:00`);
-              lessonStart.setHours(lessonStart.getHours() + 1);
-              return lessonStart < now;
-            });
-            const dynamicHours = startedLessons.reduce((sum, l) => {
-              const start = l.start_time || '09:00';
-              const end = l.end_time || '13:00';
-              const [startH, startM] = start.substring(0, 5).split(':').map(Number);
-              const [endH, endM] = end.substring(0, 5).split(':').map(Number);
-              const totalMinutes = (endH * 60 + endM) - (startH * 60 + startM);
-              const hours = totalMinutes > 0 ? Math.floor((totalMinutes + 10) / 90) * 2 : 2;
-              return sum + hours;
-            }, 0);
+        if (tData) {
+          const lessonsByTeacher = new Map();
+          for (const l of allLessons) {
+            if (!lessonsByTeacher.has(l.teacher_id)) lessonsByTeacher.set(l.teacher_id, []);
+            lessonsByTeacher.get(l.teacher_id).push(l);
+          }
+
+          const teachersWithStats = tData.map((t) => {
+            const lesData = lessonsByTeacher.get(t.id) || [];
+            const manualCompleted = t.teacher_subjects?.reduce((sum, ts) => sum + getManualSubjectHours(ts), 0) || 0;
+            const dynamicHours = lesData
+              .filter(l => isLessonDeducted(l.lesson_date, l.start_time))
+              .reduce((sum, l) => sum + calculateAcademicHours(l.start_time, l.end_time), 0);
 
             const completedHours = manualCompleted + dynamicHours;
-            
+            const maxLimit = t.max_hours || DEFAULT_TEACHER_MAX_HOURS;
+
             return {
               ...t,
+              max_hours: maxLimit,
               completed_hours: completedHours,
-              limit_reached: completedHours >= (t.max_hours || 120)
+              limit_reached: completedHours >= maxLimit
             };
-          }));
+          });
           setTeachers(teachersWithStats);
         }
         if (sData) setSubjects(sData);
       } catch (err) {
-        console.error("Error loading modal dropdowns:", err);
+        console.error('ScheduleModal loadData error:', err);
       }
     }
-
     if (isOpen) {
       loadData();
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (isOpen) {
       if (isEdit) {
         setFormData({
           id: schedule.id,
@@ -107,10 +116,25 @@ export default function ScheduleModal({ isOpen, onClose, schedule, groups, onSuc
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    
-    // Frontend validation for time inputs
+
+    if (!formData.group_id) {
+      alert('Iltimos, guruhni tanlang.');
+      return;
+    }
+
+    const dayVal = Number(formData.day_of_week);
+    if (!Number.isInteger(dayVal) || dayVal < 1 || dayVal > 6) {
+      alert("Hafta kuni Dushanba (1) dan Shanba (6) gacha bo'lishi kerak.");
+      return;
+    }
+
     if (!formData.start_time || !formData.end_time) {
       alert("Iltimos, darsning boshlanish va tugash vaqtini kiriting.");
+      return;
+    }
+
+    if (formData.start_time >= formData.end_time) {
+      alert("Tugash vaqti boshlanish vaqtidan keyin bo'lishi kerak.");
       return;
     }
 
@@ -119,7 +143,7 @@ export default function ScheduleModal({ isOpen, onClose, schedule, groups, onSuc
     try {
       const payload = {
         group_id: formData.group_id,
-        day_of_week: formData.day_of_week,
+        day_of_week: dayVal,
         start_time: formData.start_time,
         end_time: formData.end_time,
         teacher_id: formData.teacher_id || null,
@@ -131,10 +155,8 @@ export default function ScheduleModal({ isOpen, onClose, schedule, groups, onSuc
       }
 
       // Darslar mas'ul tomonidan qo'lda kiritilishi kerak (TZ talabi)
-      // Shuning uchun bu yerda avtomatik darslarni generatsiya qilmaymiz.
       const lessonDates = [];
 
-      // Call our API Route to bypass RLS issues for sysadmin and perform insert atomically
       const { data: { session } } = await supabase.auth.getSession();
       const res = await fetch('/api/schedules/save', {
         method: 'POST',
@@ -161,12 +183,15 @@ export default function ScheduleModal({ isOpen, onClose, schedule, groups, onSuc
     }
   };
 
-
+  const selectedGroup = groups.find(g => g.id === formData.group_id);
+  const displayTeachers = selectedGroup?.education_type
+    ? teachers.filter(t => teacherMatchesEducationType(t.education_type, selectedGroup.education_type))
+    : teachers;
 
   const footer = (
     <>
-      <button className="btn btn-secondary" onClick={onClose} disabled={loading}>Bekor qilish</button>
-      <button className="btn btn-primary" onClick={handleSubmit} disabled={loading}>
+      <button type="button" className="btn btn-secondary" onClick={onClose} disabled={loading}>Bekor qilish</button>
+      <button type="button" className="btn btn-primary" onClick={handleSubmit} disabled={loading}>
         {loading ? 'Saqlanmoqda...' : 'Saqlash'}
       </button>
     </>
@@ -182,10 +207,20 @@ export default function ScheduleModal({ isOpen, onClose, schedule, groups, onSuc
       <form className={styles.form} onSubmit={handleSubmit}>
         <div className="form-group">
           <label>Guruh *</label>
-          <select 
-            className="input" 
+          <select
+            className="input"
             value={formData.group_id}
-            onChange={e => setFormData({...formData, group_id: e.target.value})}
+            onChange={e => {
+              const newGId = e.target.value;
+              const newG = groups.find(g => g.id === newGId);
+              const curTeacher = teachers.find(t => t.id === formData.teacher_id);
+              const keepTeacher = !newG?.education_type || !curTeacher || teacherMatchesEducationType(curTeacher.education_type, newG.education_type);
+              setFormData({
+                ...formData,
+                group_id: newGId,
+                ...(keepTeacher ? {} : { teacher_id: '' })
+              });
+            }}
             required
           >
             <option value="">— Guruh tanlang —</option>
@@ -194,7 +229,7 @@ export default function ScheduleModal({ isOpen, onClose, schedule, groups, onSuc
             ))}
           </select>
         </div>
-        
+
         <div className="form-group">
           <label>Hafta kuni *</label>
           <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
@@ -205,13 +240,16 @@ export default function ScheduleModal({ isOpen, onClose, schedule, groups, onSuc
               value={formData.start_date}
               onChange={e => {
                 const val = e.target.value;
-                let dayOfWeek = formData.day_of_week;
-                if (val) {
-                  // getDay(): 0=Sun,1=Mon,...,6=Sat; our system: 1=Mon,...,6=Sat
-                  const jsDay = new Date(val + 'T12:00:00').getDay();
-                  dayOfWeek = jsDay === 0 ? 7 : jsDay;
+                if (!val) {
+                  setFormData({ ...formData, start_date: '' });
+                  return;
                 }
-                setFormData({ ...formData, start_date: val, day_of_week: dayOfWeek });
+                const jsDay = new Date(val + 'T12:00:00').getDay();
+                if (jsDay === 0) {
+                  alert("Yakshanba kuniga haftalik jadval qo'yib bo'lmaydi (Dushanba–Shanba)");
+                  return;
+                }
+                setFormData({ ...formData, start_date: val, day_of_week: jsDay });
               }}
               placeholder="Sana tanlang"
             />
@@ -234,15 +272,15 @@ export default function ScheduleModal({ isOpen, onClose, schedule, groups, onSuc
 
         <div className="form-group">
           <label>O'qituvchi</label>
-          <select 
-            className="input" 
+          <select
+            className="input"
             value={formData.teacher_id}
-            onChange={e => setFormData({...formData, teacher_id: e.target.value})}
+            onChange={e => setFormData({ ...formData, teacher_id: e.target.value })}
           >
             <option value="">— Tanlanmagan —</option>
-            {teachers.map(t => (
+            {displayTeachers.map(t => (
               <option key={t.id} value={t.id}>
-                {t.full_name} {t.limit_reached ? `(Limit to'lgan: ${t.completed_hours}/${t.max_hours} s)` : `(${t.completed_hours}/${t.max_hours} s)`}
+                {t.full_name} {t.limit_reached ? `(Limit to'lgan: ${t.completed_hours}/${t.max_hours || DEFAULT_TEACHER_MAX_HOURS} s)` : `(${t.completed_hours}/${t.max_hours || DEFAULT_TEACHER_MAX_HOURS} s)`}
               </option>
             ))}
           </select>
@@ -250,10 +288,10 @@ export default function ScheduleModal({ isOpen, onClose, schedule, groups, onSuc
 
         <div className="form-group">
           <label>Fan</label>
-          <select 
-            className="input" 
+          <select
+            className="input"
             value={formData.subject_id}
-            onChange={e => setFormData({...formData, subject_id: e.target.value})}
+            onChange={e => setFormData({ ...formData, subject_id: e.target.value })}
           >
             <option value="">— Tanlanmagan —</option>
             {subjects.map(s => (
@@ -265,21 +303,21 @@ export default function ScheduleModal({ isOpen, onClose, schedule, groups, onSuc
         <div className={styles.row}>
           <div className="form-group">
             <label>Boshlanish vaqti *</label>
-            <input 
+            <input
               type="time"
-              className="input" 
+              className="input"
               value={formData.start_time}
-              onChange={e => setFormData({...formData, start_time: e.target.value})}
+              onChange={e => setFormData({ ...formData, start_time: e.target.value })}
               required
             />
           </div>
           <div className="form-group">
             <label>Tugash vaqti *</label>
-            <input 
+            <input
               type="time"
-              className="input" 
+              className="input"
               value={formData.end_time}
-              onChange={e => setFormData({...formData, end_time: e.target.value})}
+              onChange={e => setFormData({ ...formData, end_time: e.target.value })}
               required
             />
           </div>

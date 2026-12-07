@@ -7,10 +7,12 @@ import styles from './ExcelImportSchedule.module.css';
 
 const REQUIRED_COLS = ['hafta_kuni', 'boshlanish_vaqti', 'tugash_vaqti'];
 const COL_LABELS = {
-  hafta_kuni: 'Hafta kuni (1-7)',
+  hafta_kuni: 'Hafta kuni (1-6, Dushanba–Shanba)',
   boshlanish_vaqti: 'Boshlanish vaqti (Masalan: 14:00)',
   tugash_vaqti: 'Tugash vaqti (Masalan: 16:00)',
 };
+
+const padTime = (t) => String(t || '').trim().replace(/^(\d):(\d{2})/, '0$1:$2');
 
 export default function ExcelImportSchedule({ isOpen, onClose, groups, organizationId, onSuccess }) {
   const [step, setStep] = useState(1);
@@ -29,6 +31,7 @@ export default function ExcelImportSchedule({ isOpen, onClose, groups, organizat
     setImporting(false);
     setResult(null);
     setFileName('');
+    if (fileRef.current) fileRef.current.value = '';
   };
 
   const handleClose = () => {
@@ -48,85 +51,98 @@ export default function ExcelImportSchedule({ isOpen, onClose, groups, organizat
     setFileName(file.name);
     const reader = new FileReader();
     reader.onload = (e) => {
-      const wb = XLSX.read(e.target.result, { type: 'binary', cellDates: true, dateNF: 'hh:mm' });
-      const ws = wb.Sheets[wb.SheetNames[0]];
-      
-      // 1-usul: Smart Parser (Inson o'qiydigan murakkab jadvallar uchun)
-      const rows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: null });
-      
-      const smartResult = [];
-      const DAYS = {
-        'душанба': 1, 'dushanba': 1, '1': 1,
-        'сешанба': 2, 'seshanba': 2, '2': 2,
-        'чоршанба': 3, 'chorshanba': 3, '3': 3,
-        'пайшанба': 4, 'payshanba': 4, '4': 4,
-        'жума': 5, 'juma': 5, '5': 5,
-        'шанба': 6, 'shanba': 6, '6': 6,
-        'якшанба': 7, 'yakshanba': 7, '7': 7,
-      };
+      try {
+        const wb = XLSX.read(e.target.result, { type: 'binary', cellDates: true, dateNF: 'hh:mm' });
+        const ws = wb.Sheets[wb.SheetNames[0]];
+        
+        // 1-usul: Smart Parser (Inson o'qiydigan murakkab jadvallar uchun)
+        const rows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: null });
+        
+        const smartResult = [];
+        const DAYS = {
+          'душанба': 1, 'dushanba': 1, '1': 1,
+          'сешанба': 2, 'seshanba': 2, '2': 2,
+          'чоршанба': 3, 'chorshanba': 3, '3': 3,
+          'пайшанба': 4, 'payshanba': 4, '4': 4,
+          'жума': 5, 'juma': 5, '5': 5,
+          'шанба': 6, 'shanba': 6, '6': 6,
+          'якшанба': 7, 'yakshanba': 7, '7': 7,
+        };
 
-      let currentDay = null;
-      const timeRegex = /^([01]?\d|2[0-3])[:-]([0-5]\d)\.?$/;
+        let currentDay = null;
+        const timeRegex = /^([01]?\d|2[0-3])[:-]([0-5]\d)\.?$/;
 
-      for (let i = 0; i < rows.length; i++) {
-        const row = rows[i];
-        if (!Array.isArray(row)) continue;
+        for (let i = 0; i < rows.length; i++) {
+          const row = rows[i];
+          if (!Array.isArray(row)) continue;
 
-        if (typeof row[0] === 'string' && row[0].trim()) {
-          const dayStr = row[0].toLowerCase().trim();
-          if (DAYS[dayStr]) currentDay = DAYS[dayStr];
-        }
+          if (typeof row[0] === 'string' && row[0].trim()) {
+            const dayStr = row[0].toLowerCase().trim();
+            if (DAYS[dayStr]) currentDay = DAYS[dayStr];
+          }
 
-        let startTime = null;
-        let endTime = null;
+          let startTime = null;
+          let endTime = null;
 
-        for (let j = 0; j < row.length; j++) {
-          if (typeof row[j] === 'string') {
-            const str = row[j].trim();
-            const match = str.match(timeRegex);
-            if (match) {
-              const formatted = `${match[1].padStart(2, '0')}:${match[2]}`;
-              if (!startTime) {
-                startTime = formatted;
-              } else if (!endTime) {
-                endTime = formatted;
-                break;
+          for (let j = 0; j < row.length; j++) {
+            if (typeof row[j] === 'string') {
+              const str = row[j].trim();
+              const match = str.match(timeRegex);
+              if (match) {
+                const formatted = `${match[1].padStart(2, '0')}:${match[2]}`;
+                if (!startTime) {
+                  startTime = formatted;
+                } else if (!endTime) {
+                  endTime = formatted;
+                  break;
+                }
               }
             }
           }
-        }
 
-        if (currentDay && startTime && endTime) {
-          smartResult.push({
-            hafta_kuni: currentDay,
-            boshlanish_vaqti: startTime,
-            tugash_vaqti: endTime
-          });
-        }
-      }
-
-      let normalized = smartResult;
-
-      // Agar Smart Parser topa olmasa, 2-usul: Oddiy shablon parser
-      if (normalized.length === 0) {
-        const json = XLSX.utils.sheet_to_json(ws, { defval: '', raw: false });
-        normalized = json.map(row => {
-          const obj = {};
-          for (const [k, v] of Object.entries(row)) {
-            const cleanKey = k.toLowerCase().trim().replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, '');
-            obj[cleanKey] = String(v).trim();
+          if (currentDay && startTime && endTime) {
+            smartResult.push({
+              hafta_kuni: currentDay,
+              boshlanish_vaqti: startTime,
+              tugash_vaqti: endTime
+            });
           }
-          return obj;
-        }).filter(row => row.hafta_kuni || row.boshlanish_vaqti || row.tugash_vaqti);
-      }
+        }
 
-      if (normalized.length === 0) {
-        alert("Fayl ichidan hech qanday dars vaqti topilmadi.\nIltimos, shablonni ko'chirib, to'ldirib yuklang.");
-        return;
-      }
+        let normalized = smartResult;
 
-      setParsedData(normalized);
-      setStep(2);
+        // Agar Smart Parser topa olmasa, 2-usul: Oddiy shablon parser
+        if (normalized.length === 0) {
+          const json = XLSX.utils.sheet_to_json(ws, { defval: '', raw: false });
+          normalized = json.map(row => {
+            const obj = {};
+            for (const [k, v] of Object.entries(row)) {
+              const cleanKey = k.toLowerCase().trim().replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, '');
+              obj[cleanKey] = String(v).trim();
+            }
+            if (obj.boshlanish_vaqti) obj.boshlanish_vaqti = padTime(obj.boshlanish_vaqti);
+            if (obj.tugash_vaqti) obj.tugash_vaqti = padTime(obj.tugash_vaqti);
+            return obj;
+          }).filter(row => row.hafta_kuni || row.boshlanish_vaqti || row.tugash_vaqti);
+        }
+
+        if (normalized.length === 0) {
+          alert("Fayl ichidan hech qanday dars vaqti topilmadi.\nIltimos, shablonni ko'chirib, to'ldirib yuklang.");
+          reset();
+          return;
+        }
+
+        setParsedData(normalized);
+        setStep(2);
+      } catch (err) {
+        console.error(err);
+        alert("Faylni o'qishda xatolik: " + err.message);
+        reset();
+      }
+    };
+    reader.onerror = () => {
+      alert("Faylni o'qib bo'lmadi.");
+      reset();
     };
     reader.readAsBinaryString(file);
   }, []);
@@ -159,7 +175,17 @@ export default function ExcelImportSchedule({ isOpen, onClose, groups, organizat
         }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setResult({
+          error: data.error || `Server xatosi (${res.status})`,
+          success: [],
+          failed: [],
+        });
+        setStep(3);
+        return;
+      }
+
       setResult(data);
       setStep(3);
       if (data.success?.length > 0) onSuccess?.();
@@ -192,7 +218,7 @@ export default function ExcelImportSchedule({ isOpen, onClose, groups, organizat
             <FileSpreadsheet size={22} className={styles.titleIcon} />
             <h2>Excel orqali Jadval Import</h2>
           </div>
-          <button className={styles.closeBtn} onClick={handleClose}><X size={18} /></button>
+          <button type="button" className={styles.closeBtn} onClick={handleClose}><X size={18} /></button>
         </div>
 
         <div className={styles.steps}>
@@ -207,7 +233,7 @@ export default function ExcelImportSchedule({ isOpen, onClose, groups, organizat
         <div className={styles.body}>
           {step === 1 && (
             <div className={styles.uploadSection}>
-              <button className={styles.templateBtn} onClick={downloadTemplate}>
+              <button type="button" className={styles.templateBtn} onClick={downloadTemplate}>
                 <Download size={16} /> Shablon (.xlsx) yuklab olish
               </button>
 
@@ -246,7 +272,7 @@ export default function ExcelImportSchedule({ isOpen, onClose, groups, organizat
               <div className={styles.previewMeta}>
                 <span className={styles.fileChip}><FileSpreadsheet size={14} />{fileName}</span>
                 <span className={styles.countChip}>{parsedData.length} ta dars topildi</span>
-                <button className={styles.changeFile} onClick={() => { reset(); }}>Faylni almashtirish</button>
+                <button type="button" className={styles.changeFile} onClick={reset}>Faylni almashtirish</button>
               </div>
 
               <div className={styles.groupSelect}>
@@ -292,6 +318,7 @@ export default function ExcelImportSchedule({ isOpen, onClose, groups, organizat
               </div>
 
               <button
+                type="button"
                 className="btn btn-primary"
                 style={{ width: '100%', marginTop: 16 }}
                 onClick={handleImport}
@@ -308,14 +335,23 @@ export default function ExcelImportSchedule({ isOpen, onClose, groups, organizat
           {step === 3 && result && (
             <div className={styles.resultSection}>
               <div className={styles.resultSummary}>
-                <div className={styles.resultCard} data-type="success">
-                  <CheckCircle size={32} />
-                  <span>{result.success?.length || 0} ta muvaffaqiyatli</span>
-                </div>
-                <div className={styles.resultCard} data-type="failed">
-                  <AlertCircle size={32} />
-                  <span>{result.failed?.length || 0} ta xatolik</span>
-                </div>
+                {result.error ? (
+                  <div className={styles.resultCard} data-type="failed" style={{ flex: '1 1 100%' }}>
+                    <AlertCircle size={32} />
+                    <span style={{ color: 'var(--error)' }}>{result.error}</span>
+                  </div>
+                ) : (
+                  <>
+                    <div className={styles.resultCard} data-type="success">
+                      <CheckCircle size={32} />
+                      <span>{result.success?.length || 0} ta muvaffaqiyatli</span>
+                    </div>
+                    <div className={styles.resultCard} data-type="failed">
+                      <AlertCircle size={32} />
+                      <span>{result.failed?.length || 0} ta xatolik</span>
+                    </div>
+                  </>
+                )}
               </div>
 
               {result.failed?.length > 0 && (
@@ -331,8 +367,8 @@ export default function ExcelImportSchedule({ isOpen, onClose, groups, organizat
               )}
 
               <div className={styles.resultActions}>
-                <button className="btn btn-secondary" onClick={reset}>Yana import qilish</button>
-                <button className="btn btn-primary" onClick={handleClose}>Yopish</button>
+                <button type="button" className="btn btn-secondary" onClick={reset}>Yana import qilish</button>
+                <button type="button" className="btn btn-primary" onClick={handleClose}>Yopish</button>
               </div>
             </div>
           )}

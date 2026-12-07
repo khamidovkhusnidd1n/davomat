@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "node keepalive.js & next start"
+    "start": "next start"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.110.7",

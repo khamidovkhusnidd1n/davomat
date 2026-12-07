@@ -4,6 +4,8 @@ import { useEffect } from 'react';
 import { X } from 'lucide-react';
 import styles from './Modal.module.css';
 
+let openModalCount = 0;
+
 export default function Modal({
   isOpen,
   onClose,
@@ -12,28 +14,44 @@ export default function Modal({
   children,
   footer,
   large = false,
+  disableClose = false,
 }) {
   useEffect(() => {
-    if (isOpen) {
-      document.body.style.overflow = 'hidden';
-    } else {
-      document.body.style.overflow = '';
-    }
-    return () => { document.body.style.overflow = ''; };
+    if (!isOpen) return;
+    openModalCount += 1;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      openModalCount = Math.max(0, openModalCount - 1);
+      if (openModalCount === 0) {
+        document.body.style.overflow = '';
+      }
+    };
   }, [isOpen]);
 
   useEffect(() => {
-    const handleEsc = (e) => { if (e.key === 'Escape') onClose(); };
+    const handleEsc = (e) => {
+      if (e.key === 'Escape' && !disableClose) {
+        onClose?.();
+      }
+    };
     if (isOpen) window.addEventListener('keydown', handleEsc);
     return () => window.removeEventListener('keydown', handleEsc);
-  }, [isOpen, onClose]);
+  }, [isOpen, onClose, disableClose]);
 
   if (!isOpen) return null;
 
   return (
-    <div className={styles.overlay} onClick={onClose}>
+    <div
+      className={styles.overlay}
+      onClick={() => {
+        if (!disableClose) onClose?.();
+      }}
+    >
       <div
         className={`${styles.modal} ${large ? styles.modalLarge : ''}`}
+        role="dialog"
+        aria-modal="true"
+        aria-label={typeof title === 'string' ? title : undefined}
         onClick={(e) => e.stopPropagation()}
       >
         <div className={styles.header}>
@@ -41,7 +59,15 @@ export default function Modal({
             {titleIcon && <div className={styles.titleIcon}>{titleIcon}</div>}
             {title}
           </div>
-          <button className={styles.closeBtn} onClick={onClose}>
+          <button
+            type="button"
+            className={styles.closeBtn}
+            aria-label="Yopish"
+            disabled={disableClose}
+            onClick={() => {
+              if (!disableClose) onClose?.();
+            }}
+          >
             <X size={18} />
           </button>
         </div>

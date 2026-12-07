@@ -1,13 +1,21 @@
 'use client';
 import { useState, useEffect } from 'react';
 import { Users, GraduationCap, BookOpen, CalendarClock, TrendingUp, UserMinus } from 'lucide-react';
-import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, LineChart, Line } from 'recharts';
 import { supabase } from '@/lib/supabase';
+import { getTashkentTodayStr, getIsoDayOfWeek } from '@/lib/academicHours';
+import { fetchAllRows } from '@/lib/supabasePagination';
 import Link from 'next/link';
 import styles from './page.module.css';
 
-// Chart state will be populated dynamically from the database
-
+const ISO_DAYS = {
+  1: 'Dush',
+  2: 'Sesh',
+  3: 'Chor',
+  4: 'Pay',
+  5: 'Jum',
+  6: 'Shan',
+  7: 'Yak',
+};
 
 export default function Dashboard() {
   const [stats, setStats] = useState({
@@ -19,39 +27,54 @@ export default function Dashboard() {
     absentToday: 0
   });
   const [weekData, setWeekData] = useState([]);
-  const [monthData, setMonthData] = useState([]);
   const [activities, setActivities] = useState([]);
   const [recentLessons, setRecentLessons] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState('');
 
-  // today - render da ham kerak (kelgusi darslar "Bugun" belgisi uchun)
-  const today = new Date().toISOString().split('T')[0];
+  // Tashkent bo'yicha bugungi sana (render da ham kelgusi darslar "Bugun" belgisi uchun)
+  const today = getTashkentTodayStr();
 
   useEffect(() => {
     async function fetchStats() {
+      setFetchError('');
       try {
-        const today = new Date().toISOString().split('T')[0];
+        const currentToday = getTashkentTodayStr();
+        const [ty, tm, td] = currentToday.split('-').map(Number);
+        const firstDayOfMonth = `${currentToday.slice(0, 7)}-01`;
+        const lastDayOfMonth = `${currentToday.slice(0, 7)}-${String(new Date(ty, tm, 0).getDate()).padStart(2, '0')}`;
+        const thirtyDaysAgoUtc = new Date(Date.UTC(ty, tm - 1, td - 29));
+        const startDateStr = thirtyDaysAgoUtc.toISOString().slice(0, 10);
 
-        // Fetch students count
-        const { count: studentCount } = await supabase.from('students').select('*', { count: 'exact', head: true });
-        
-        // Fetch teachers count
-        const { count: teacherCount } = await supabase.from('teachers').select('*', { count: 'exact', head: true });
-        
-        // Fetch groups count
-        const { count: groupCount } = await supabase.from('groups').select('*', { count: 'exact', head: true });
-        
-        // Fetch today's lessons count - CHANGED TO THIS MONTH
-        const firstDayOfMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().split('T')[0];
-        
-        const { count: lessonsCount } = await supabase.from('lessons')
-          .select('*', { count: 'exact', head: true })
-          .gte('lesson_date', firstDayOfMonth);
+        const [
+          { count: studentCount, error: stErr },
+          { count: teacherCount, error: tErr },
+          { count: groupCount, error: gErr },
+          { count: lessonsCount, error: lErr },
+        ] = await Promise.all([
+          supabase.from('students').select('*', { count: 'exact', head: true }).eq('status', 'active'),
+          supabase.from('teachers').select('*', { count: 'exact', head: true }),
+          supabase.from('groups').select('*', { count: 'exact', head: true }).neq('status', 'archived'),
+          supabase
+            .from('lessons')
+            .select('*', { count: 'exact', head: true })
+            .gte('lesson_date', firstDayOfMonth)
+            .lte('lesson_date', lastDayOfMonth),
+        ]);
 
-        // Fetch attendance for this month
-        const { data: attendanceData } = await supabase.from('attendance')
-          .select('status, lessons!inner(lesson_date)')
-          .gte('lessons.lesson_date', firstDayOfMonth);
+        if (stErr || tErr || gErr || lErr) {
+          throw stErr || tErr || gErr || lErr;
+        }
+
+        // Fetch attendance for this month with full pagination
+        const attendanceData = await fetchAllRows(() =>
+          supabase
+            .from('attendance')
+            .select('status, lessons!inner(lesson_date)')
+            .gte('lessons.lesson_date', firstDayOfMonth)
+            .lte('lessons.lesson_date', lastDayOfMonth)
+            .order('id', { ascending: true })
+        );
 
         let absent = 0;
         let present = 0;
@@ -76,63 +99,80 @@ export default function Dashboard() {
           absentToday: absent
         });
 
-        // 1. Yangi: Top 5 talabalar (TG rasm va davomat bilan)
-        const { data: topStudentsData } = await supabase.from('users')
-          .select('id, full_name, telegram_id, students!inner(id)')
+        // 1. Top 5 faol tinglovchilar (TG rasm va davomat bilan)
+        const { data: topStudentsData, error: topErr } = await supabase
+          .from('users')
+          .select('id, full_name, telegram_id, students!inner(id, status)')
           .eq('role', 'student')
+          .eq('students.status', 'active')
           .limit(5);
+        if (topErr) throw topErr;
 
         let topStudents = [];
-        if (topStudentsData) {
-          // Ularning davomatini ham hisoblaymiz (soddalashtirilgan)
-          for (let s of topStudentsData) {
-            const { count: presentCount } = await supabase.from('attendance')
-              .select('*', { count: 'exact', head: true })
-              .eq('student_id', s.students[0].id)
-              .in('status', ['present', 'late']);
-              
-            const { count: totalCount } = await supabase.from('attendance')
-              .select('*', { count: 'exact', head: true })
-              .eq('student_id', s.students[0].id);
+        if (topStudentsData && topStudentsData.length > 0) {
+          const results = await Promise.all(
+            topStudentsData.map(async (s) => {
+              const studentRecordId = s.students?.[0]?.id;
+              if (!studentRecordId) return null;
 
-            const progress = totalCount > 0 ? Math.round((presentCount / totalCount) * 100) : 0;
-            topStudents.push({
-              id: s.id,
-              name: s.full_name,
-              tg_id: s.telegram_id,
-              progress,
-              status: progress >= 80 ? 'Yaxshi' : progress >= 60 ? 'O\'rtacha' : 'Xavfli',
-              statusColor: progress >= 80 ? 'var(--success)' : progress >= 60 ? 'var(--warning)' : 'var(--error)'
-            });
-          }
+              const [
+                { count: presentCount, error: pErr },
+                { count: totalCount, error: totErr },
+              ] = await Promise.all([
+                supabase
+                  .from('attendance')
+                  .select('*', { count: 'exact', head: true })
+                  .eq('student_id', studentRecordId)
+                  .in('status', ['present', 'late']),
+                supabase
+                  .from('attendance')
+                  .select('*', { count: 'exact', head: true })
+                  .eq('student_id', studentRecordId),
+              ]);
+              if (pErr || totErr) throw pErr || totErr;
+
+              const progress = totalCount > 0 ? Math.round((presentCount / totalCount) * 100) : 0;
+              return {
+                id: s.id,
+                name: s.full_name,
+                tg_id: s.telegram_id,
+                progress,
+                status: progress >= 80 ? 'Yaxshi' : progress >= 60 ? "O'rtacha" : 'Xavfli',
+                statusColor: progress >= 80 ? 'var(--success)' : progress >= 60 ? 'var(--warning)' : 'var(--error)'
+              };
+            })
+          );
+          topStudents = results.filter(Boolean);
         }
-        setActivities(topStudents.sort((a,b) => b.progress - a.progress));
+        setActivities(topStudents.sort((a, b) => b.progress - a.progress));
 
         // 2. Upcoming lessons - kelgusi darslar (bugun va undan keyin)
-        const { data: upcomingLessonsData } = await supabase.from('lessons')
-          .select('id, title, lesson_date, lesson_type, groups(name)')
-          .gte('lesson_date', today)
+        const { data: upcomingLessonsData, error: upErr } = await supabase
+          .from('lessons')
+          .select('id, title, lesson_date, start_time, end_time, lesson_type, groups(name)')
+          .gte('lesson_date', currentToday)
           .order('lesson_date', { ascending: true })
+          .order('start_time', { ascending: true })
           .limit(5);
+        if (upErr) throw upErr;
           
-        // Faqat kelgusi darslar
         setRecentLessons(upcomingLessonsData || []);
 
-        // CHARTS DATA CALCULATION
-        const thirtyDaysAgo = new Date();
-        thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 29);
-        const startDateStr = thirtyDaysAgo.toISOString().split('T')[0];
-
-        const { data: chartData } = await supabase.from('attendance')
-          .select('status, lessons!inner(lesson_date)')
-          .gte('lessons.lesson_date', startDateStr)
-          .lte('lessons.lesson_date', today);
+        // CHARTS DATA CALCULATION (last 30 days in Tashkent timezone)
+        const chartData = await fetchAllRows(() =>
+          supabase
+            .from('attendance')
+            .select('status, lessons!inner(lesson_date)')
+            .gte('lessons.lesson_date', startDateStr)
+            .lte('lessons.lesson_date', currentToday)
+            .order('id', { ascending: true })
+        );
 
         if (chartData && chartData.length > 0) {
-          // Group by date
           const dateMap = {};
           chartData.forEach(row => {
-            const date = row.lessons.lesson_date;
+            const date = row.lessons?.lesson_date;
+            if (!date) return;
             if (!dateMap[date]) dateMap[date] = { total: 0, present: 0 };
             dateMap[date].total += 1;
             if (row.status === 'present' || row.status === 'late') {
@@ -140,59 +180,27 @@ export default function Dashboard() {
             }
           });
 
-          // Sort dates
           const sortedDates = Object.keys(dateMap).sort();
-          
-          // Weekly Data (last 7 available days)
           const last7Dates = sortedDates.slice(-7);
           const weekChart = last7Dates.map(date => {
-            const d = new Date(date);
-            const days = ['Yak', 'Dush', 'Sesh', 'Chor', 'Pay', 'Jum', 'Shan'];
-            const name = days[d.getDay()];
+            const isoDay = getIsoDayOfWeek(date);
+            const name = ISO_DAYS[isoDay] || '-';
             const stat = dateMap[date];
             const foiz = stat.total > 0 ? Math.round((stat.present / stat.total) * 100) : 0;
             return { name, foiz };
           });
           
-          // If less than 7 days, pad with zeros
-          while(weekChart.length < 7) {
+          while (weekChart.length < 7) {
             weekChart.unshift({ name: '-', foiz: 0 });
           }
           setWeekData(weekChart);
-
-          // Monthly Data (group into 4 chunks)
-          // We have up to 30 days. Split them into 4 weeks.
-          const monthChart = [
-            { name: '1-hafta', present: 0, total: 0 },
-            { name: '2-hafta', present: 0, total: 0 },
-            { name: '3-hafta', present: 0, total: 0 },
-            { name: '4-hafta', present: 0, total: 0 },
-          ];
-
-          sortedDates.forEach((date, index) => {
-            const weekIndex = Math.floor((index / Math.max(1, sortedDates.length)) * 4);
-            const target = monthChart[Math.min(weekIndex, 3)];
-            target.present += dateMap[date].present;
-            target.total += dateMap[date].total;
-          });
-
-          const finalMonthChart = monthChart.map(w => ({
-            name: w.name,
-            foiz: w.total > 0 ? Math.round((w.present / w.total) * 100) : 0
-          }));
-          setMonthData(finalMonthChart);
         } else {
-          setWeekData(Array(7).fill({ name: '-', foiz: 0 }));
-          setMonthData([
-            { name: '1-hafta', foiz: 0 },
-            { name: '2-hafta', foiz: 0 },
-            { name: '3-hafta', foiz: 0 },
-            { name: '4-hafta', foiz: 0 }
-          ]);
+          setWeekData(Array.from({ length: 7 }, () => ({ name: '-', foiz: 0 })));
         }
 
       } catch (error) {
         console.error('Error fetching stats:', error);
+        setFetchError("Statistika ma'lumotlarini yuklashda xatolik yuz berdi.");
       } finally {
         setLoading(false);
       }
@@ -203,6 +211,12 @@ export default function Dashboard() {
 
   return (
     <div className={styles.container}>
+      {fetchError && (
+        <div style={{ marginBottom: 16, padding: '12px 16px', borderRadius: '8px', background: 'var(--error-light)', color: 'var(--error)', fontWeight: 500 }}>
+          {fetchError}
+        </div>
+      )}
+
       {/* STATS CARDS */}
       <div className={styles.statsGrid}>
         <div className={`card ${styles.statCard}`}>
@@ -276,7 +290,7 @@ export default function Dashboard() {
         {/* CHARTS */}
         <div className={styles.chartsSection}>
           <div className={`card ${styles.chartCard}`}>
-            <h3 className={styles.sectionTitle}>Haftalik Davomat K'orsatkichi</h3>
+            <h3 className={styles.sectionTitle}>Haftalik Davomat Ko'rsatkichi</h3>
             <div className={styles.chartWrapper}>
               <div className={styles.neumorphicChartContainer}>
                 {weekData.map((data, index) => (
@@ -306,12 +320,12 @@ export default function Dashboard() {
                   📭 Kelgusi darslar mavjud emas
                 </div>
               ) : recentLessons.map((lesson) => {
-                // 2 xil format: "09:00-13:00 | Fan nomi" yoki "Fan nomi (09:00 - 13:00)"
                 let timeStr = '';
-                let subjectName = lesson.title || '';
+                const rawTitle = lesson.title || '';
+                let subjectName = rawTitle;
                 
-                const pipeMatch = lesson.title.match(/^(\d{2}:\d{2})-(\d{2}:\d{2})\s*\|\s*(.+)$/);
-                const parenMatch = lesson.title.match(/^(.+?)\s*\((\d{2}:\d{2}\s*-\s*\d{2}:\d{2})\)$/);
+                const pipeMatch = rawTitle.match(/^(\d{2}:\d{2})-(\d{2}:\d{2})\s*\|\s*(.+)$/);
+                const parenMatch = rawTitle.match(/^(.+?)\s*\((\d{2}:\d{2}\s*-\s*\d{2}:\d{2})\)$/);
                 
                 if (pipeMatch) {
                   timeStr = `${pipeMatch[1]}-${pipeMatch[2]}`;
@@ -319,13 +333,15 @@ export default function Dashboard() {
                 } else if (parenMatch) {
                   subjectName = parenMatch[1].trim();
                   timeStr = parenMatch[2];
+                } else if (lesson.start_time && lesson.end_time) {
+                  timeStr = `${String(lesson.start_time).slice(0, 5)}-${String(lesson.end_time).slice(0, 5)}`;
                 }
                 
-                // Timezone-safe sana
-                const [yr, mo, dy] = lesson.lesson_date.split('-');
-                const d = new Date(parseInt(yr), parseInt(mo)-1, parseInt(dy));
-                const days = ['Yak', 'Dush', 'Sesh', 'Chor', 'Pay', 'Jum', 'Shan'];
-                const dateLabel = `${dy}.${mo} (${days[d.getDay()]})`;
+                const dateParts = String(lesson.lesson_date || '').split('-');
+                const isoDay = getIsoDayOfWeek(lesson.lesson_date);
+                const dateLabel = dateParts.length === 3
+                  ? `${dateParts[2]}.${dateParts[1]} (${ISO_DAYS[isoDay] || '-'})`
+                  : String(lesson.lesson_date || '—');
                 const isToday = lesson.lesson_date === today;
                 
                 return (

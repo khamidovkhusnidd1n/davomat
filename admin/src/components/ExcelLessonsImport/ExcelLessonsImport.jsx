@@ -20,6 +20,7 @@ export default function ExcelLessonsImport({ isOpen, onClose, onSuccess }) {
     setImporting(false);
     setResult(null);
     setFileName('');
+    if (fileRef.current) fileRef.current.value = '';
   };
 
   const handleClose = () => {
@@ -39,18 +40,29 @@ export default function ExcelLessonsImport({ isOpen, onClose, onSuccess }) {
     setFileName(file.name);
     const reader = new FileReader();
     reader.onload = (e) => {
-      const wb = XLSX.read(e.target.result, { type: 'binary', cellDates: true, dateNF: 'yyyy-mm-dd' });
-      const ws = wb.Sheets[wb.SheetNames[0]];
-      
-      const rows = XLSX.utils.sheet_to_json(ws, { defval: "", raw: false });
-      
-      if (rows.length === 0) {
-        alert("Fayl bo'sh yoki noto'g'ri formatda.");
-        return;
-      }
+      try {
+        const wb = XLSX.read(e.target.result, { type: 'binary', cellDates: true, dateNF: 'yyyy-mm-dd' });
+        const ws = wb.Sheets[wb.SheetNames[0]];
+        
+        const rows = XLSX.utils.sheet_to_json(ws, { defval: "", raw: false });
+        
+        if (rows.length === 0) {
+          alert("Fayl bo'sh yoki noto'g'ri formatda.");
+          reset();
+          return;
+        }
 
-      setParsedData(rows);
-      setStep(2);
+        setParsedData(rows);
+        setStep(2);
+      } catch (err) {
+        console.error(err);
+        alert("Faylni o'qishda xatolik: " + err.message);
+        reset();
+      }
+    };
+    reader.onerror = () => {
+      alert("Faylni o'qib bo'lmadi.");
+      reset();
     };
     reader.readAsBinaryString(file);
   }, []);
@@ -76,7 +88,17 @@ export default function ExcelLessonsImport({ isOpen, onClose, onSuccess }) {
         }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setResult({
+          error: data.error || `Server xatosi (${res.status})`,
+          success: [],
+          failed: [],
+        });
+        setStep(3);
+        return;
+      }
+
       setResult(data);
       setStep(3);
       if (data.success?.length > 0) onSuccess?.();
@@ -97,7 +119,7 @@ export default function ExcelLessonsImport({ isOpen, onClose, onSuccess }) {
             <FileSpreadsheet size={22} className={styles.titleIcon} />
             <h2>Aniq Sanali Darslarni Import Qilish</h2>
           </div>
-          <button className={styles.closeBtn} onClick={handleClose}><X size={18} /></button>
+          <button type="button" className={styles.closeBtn} onClick={handleClose}><X size={18} /></button>
         </div>
 
         <div className={styles.steps}>
@@ -150,7 +172,7 @@ export default function ExcelLessonsImport({ isOpen, onClose, onSuccess }) {
               <div className={styles.previewMeta}>
                 <span className={styles.fileChip}><FileSpreadsheet size={14} />{fileName}</span>
                 <span className={styles.countChip}>{parsedData.length} ta dars topildi</span>
-                <button className={styles.changeFile} onClick={() => { reset(); }}>Faylni almashtirish</button>
+                <button type="button" className={styles.changeFile} onClick={reset}>Faylni almashtirish</button>
               </div>
 
               <div className={styles.tableWrapper}>
@@ -171,7 +193,7 @@ export default function ExcelLessonsImport({ isOpen, onClose, onSuccess }) {
                         <td>{row.Guruh || row.guruh || '-'}</td>
                         <td>{row.Sana || row.sana || '-'}</td>
                         <td>{row.Mavzu || row.mavzu || '-'}</td>
-                        <td>{row.Oqituvchi || row.oqituvchi || '-'}</td>
+                        <td>{row["O'qituvchi"] || row.Oqituvchi || row.oqituvchi || '-'}</td>
                       </tr>
                     ))}
                     {parsedData.length > 10 && (
@@ -184,6 +206,7 @@ export default function ExcelLessonsImport({ isOpen, onClose, onSuccess }) {
               </div>
 
               <button
+                type="button"
                 className="btn btn-primary"
                 style={{ width: '100%', marginTop: 16 }}
                 onClick={handleImport}
@@ -203,7 +226,7 @@ export default function ExcelLessonsImport({ isOpen, onClose, onSuccess }) {
                 {result.error ? (
                   <div className={styles.resultCard} data-type="failed" style={{ flex: '1 1 100%' }}>
                     <AlertCircle size={32} />
-                    <span style={{ fontSize: '1rem', color: 'var(--danger)' }}>{result.error}</span>
+                    <span style={{ fontSize: '1rem', color: 'var(--error)' }}>{result.error}</span>
                   </div>
                 ) : (
                   <>
@@ -224,7 +247,7 @@ export default function ExcelLessonsImport({ isOpen, onClose, onSuccess }) {
                   <h4>Qo'shilmaganlar:</h4>
                   {result.failed.map((f, i) => (
                     <div key={i} className={styles.failedItem}>
-                      <span>{f.row?.Guruh || 'Noma\'lum'} ({f.row?.Sana})</span>
+                      <span>{f.row?.Guruh || f.row?.guruh || "Noma'lum"} ({f.row?.Sana || f.row?.sana || '-'})</span>
                       <span className={styles.failReason}>{f.reason}</span>
                     </div>
                   ))}
@@ -232,8 +255,8 @@ export default function ExcelLessonsImport({ isOpen, onClose, onSuccess }) {
               )}
 
               <div className={styles.resultActions}>
-                <button className="btn btn-secondary" onClick={reset}>Yana import qilish</button>
-                <button className="btn btn-primary" onClick={handleClose}>Yopish</button>
+                <button type="button" className="btn btn-secondary" onClick={reset}>Yana import qilish</button>
+                <button type="button" className="btn btn-primary" onClick={handleClose}>Yopish</button>
               </div>
             </div>
           )}

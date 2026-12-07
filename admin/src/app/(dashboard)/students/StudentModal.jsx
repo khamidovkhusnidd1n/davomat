@@ -36,12 +36,20 @@ export default function StudentModal({ isOpen, onClose, student, groups, organiz
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    const trimmedName = (formData.full_name || '').trim();
+    if (!trimmedName) return alert('F.I.Sh kiritilishi shart');
     if (!formData.group_id) return alert('Guruh tanlang');
+    if (formData.password && formData.password.length < 6) {
+      return alert("Parol kamida 6 ta belgidan iborat bo'lishi kerak");
+    }
     setLoading(true);
 
     try {
       const payload = {
         ...formData,
+        full_name: trimmedName,
+        phone: (formData.phone || '').trim(),
+        email: (formData.email || '').trim(),
         role: formData.isMonitor ? 'monitor' : 'student',
         organization_id: organizationId,
       };
@@ -74,8 +82,8 @@ export default function StudentModal({ isOpen, onClose, student, groups, organiz
 
   const footer = (
     <>
-      <button className="btn btn-secondary" onClick={onClose} disabled={loading}>Bekor qilish</button>
-      <button className="btn btn-primary" onClick={handleSubmit} disabled={loading}>
+      <button type="button" className="btn btn-secondary" onClick={onClose} disabled={loading}>Bekor qilish</button>
+      <button type="submit" form="student-modal-form" className="btn btn-primary" disabled={loading}>
         {loading ? 'Saqlanmoqda...' : 'Saqlash'}
       </button>
     </>
@@ -87,8 +95,9 @@ export default function StudentModal({ isOpen, onClose, student, groups, organiz
       onClose={onClose}
       title={isEdit ? "Tinglovchini tahrirlash" : "Yangi tinglovchi qo'shish"}
       footer={footer}
+      disableClose={loading}
     >
-      <form className={styles.form} onSubmit={handleSubmit}>
+      <form id="student-modal-form" className={styles.form} onSubmit={handleSubmit}>
         <div className="form-group">
           <label>F.I.Sh *</label>
           <input 
@@ -121,13 +130,13 @@ export default function StudentModal({ isOpen, onClose, student, groups, organiz
         </div>
 
         <div className="form-group">
-          <label>{isEdit ? 'Yangi parol (bo\'sh qoldirsa o\'zgarmaydi)' : 'Parol (bo\'sh qoldirsa standart 123456)'}</label>
+          <label>{isEdit ? 'Yangi parol (bo\'sh qoldirsa o\'zgarmaydi)' : 'Parol (bo\'sh qoldirsa xavfsiz parol avtomatik yaratiladi)'}</label>
           <input 
             type="password"
             className="input" 
             value={formData.password}
             onChange={e => setFormData({...formData, password: e.target.value})}
-            placeholder={isEdit ? '••••••••' : '123456'}
+            placeholder={isEdit ? '••••••••' : 'Avtomatik yaratiladi'}
             required={false}
             minLength={6}
           />

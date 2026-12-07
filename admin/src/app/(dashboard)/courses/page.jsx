@@ -1,7 +1,9 @@
 'use client';
 import { useState, useEffect, useMemo } from 'react';
 import { supabase } from '@/lib/supabase';
-import { Clock, Users, BookOpen, TrendingUp, AlertTriangle, CheckCircle } from 'lucide-react';
+import { Clock, Users, BookOpen, TrendingUp, CheckCircle } from 'lucide-react';
+import { calculateAcademicHours, isLessonDeducted } from '@/lib/academicHours';
+import { fetchAllRows } from '@/lib/supabasePagination';
 import styles from './page.module.css';
 
 export default function CourseMonitorPage() {
@@ -9,6 +11,7 @@ export default function CourseMonitorPage() {
   const [lessons, setLessons] = useState([]);
   const [students, setStudents] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
 
   useEffect(() => {
     fetchData();
@@ -16,18 +19,25 @@ export default function CourseMonitorPage() {
 
   async function fetchData() {
     setLoading(true);
+    setError('');
     try {
-      const [gRes, lRes, sRes] = await Promise.all([
-        supabase.from('groups').select('*'),
-        supabase.from('lessons').select('id, group_id, lesson_date, title').order('lesson_date', { ascending: true }),
-        supabase.from('students').select('id, group_id')
+      const [gData, lData, sData] = await Promise.all([
+        fetchAllRows(() => supabase.from('groups').select('*').order('name')),
+        fetchAllRows(() =>
+          supabase
+            .from('lessons')
+            .select('id, group_id, lesson_date, start_time, end_time')
+            .order('lesson_date', { ascending: true })
+        ),
+        fetchAllRows(() => supabase.from('students').select('id, group_id').eq('status', 'active')),
       ]);
 
-      setGroups(gRes.data || []);
-      setLessons(lRes.data || []);
-      setStudents(sRes.data || []);
+      setGroups(gData);
+      setLessons(lData);
+      setStudents(sData);
     } catch (err) {
       console.error(err);
+      setError(err.message || "Kurs ma'lumotlarini yuklashda xatolik");
     } finally {
       setLoading(false);
     }
@@ -36,9 +46,13 @@ export default function CourseMonitorPage() {
   const courseStats = useMemo(() => {
     return groups.map(g => {
       const gLessons = lessons.filter(l => l.group_id === g.id);
+      const deductedLessons = gLessons.filter(l => isLessonDeducted(l.lesson_date, l.start_time));
       const gStudents = students.filter(s => s.group_id === g.id);
 
-      let completedHours = gLessons.length * 6; // Har bir dars = 6 soat
+      let completedHours = deductedLessons.reduce(
+        (sum, l) => sum + calculateAcademicHours(l.start_time, l.end_time),
+        0
+      );
       const totalHours = g.total_hours || 0;
       let progressPercent = totalHours > 0 ? Math.min(Math.round((completedHours / totalHours) * 100), 100) : 0;
       let remainingHours = Math.max(totalHours - completedHours, 0);
@@ -53,17 +67,26 @@ export default function CourseMonitorPage() {
         statusLabel = 'Yakunlangan';
         statusColor = '#6b7280';
         progressPercent = 100;
-        completedHours = totalHours;
+        if (completedHours === 0 && totalHours > 0) {
+          completedHours = totalHours;
+        }
         remainingHours = 0;
       } else if (progressPercent >= 90) {
         statusLabel = 'Tugash arafasida';
         statusColor = '#f59e0b';
       }
 
+      const educationLabel =
+        g.education_type === 'otm'
+          ? 'OTM'
+          : g.education_type === 'qayta_tayyorlov'
+            ? 'Qayta tayyorlash'
+            : 'Malaka oshirish';
+
       return {
         ...g,
         studentCount: gStudents.length,
-        lessonsCount: gLessons.length,
+        lessonsCount: deductedLessons.length,
         completedHours,
         remainingHours,
         progressPercent,
@@ -71,7 +94,7 @@ export default function CourseMonitorPage() {
         lastLesson,
         statusLabel,
         statusColor,
-        educationLabel: g.education_type === 'qayta_tayyorlov' ? 'Qayta tayyorlash' : 'Malaka oshirish'
+        educationLabel
       };
     }).sort((a, b) => {
       if (a.status === 'archived' && b.status !== 'archived') return 1;
@@ -91,6 +114,14 @@ export default function CourseMonitorPage() {
 
   if (loading) {
     return <div style={{ padding: 40, textAlign: 'center' }}>Yuklanmoqda...</div>;
+  }
+
+  if (error) {
+    return (
+      <div style={{ padding: 40, textAlign: 'center', color: 'var(--error)' }}>
+        Xatolik: {error}
+      </div>
+    );
   }
 
   return (
@@ -139,7 +170,23 @@ export default function CourseMonitorPage() {
             <div className={styles.courseHeader}>
               <div>
                 <h3 className={styles.courseName}>{c.name}</h3>
-                <span className={styles.courseType} style={{ background: c.education_type === 'qayta_tayyorlov' ? '#ede9fe' : '#ecfdf5', color: c.education_type === 'qayta_tayyorlov' ? '#6d28d9' : '#059669' }}>
+                <span
+                  className={styles.courseType}
+                  style={{
+                    background:
+                      c.education_type === 'otm'
+                        ? '#e0f2fe'
+                        : c.education_type === 'qayta_tayyorlov'
+                          ? '#ede9fe'
+                          : '#ecfdf5',
+                    color:
+                      c.education_type === 'otm'
+                        ? '#0369a1'
+                        : c.education_type === 'qayta_tayyorlov'
+                          ? '#6d28d9'
+                          : '#059669'
+                  }}
+                >
                   {c.educationLabel}
                 </span>
               </div>
@@ -155,12 +202,12 @@ export default function CourseMonitorPage() {
                 <span style={{ fontWeight: 700, fontSize: '1.1rem' }}>{c.progressPercent}%</span>
               </div>
               <div className={styles.progressBar}>
-                <div 
-                  className={styles.progressFill} 
-                  style={{ 
+                <div
+                  className={styles.progressFill}
+                  style={{
                     width: `${c.progressPercent}%`,
                     background: c.progressPercent >= 90 ? '#16a34a' : c.progressPercent >= 50 ? '#f59e0b' : '#4f46e5'
-                  }} 
+                  }}
                 />
               </div>
               {c.remainingHours > 0 && (

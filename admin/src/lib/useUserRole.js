@@ -7,35 +7,57 @@ export function useUserRole() {
   const [user, setUser] = useState(null);
 
   useEffect(() => {
-    async function getRole() {
+    let active = true;
+
+    async function loadUserAndRole() {
       try {
-        const isDemo = typeof window !== 'undefined' && localStorage.getItem('demo_login');
-        if (isDemo) {
-          setRole('sysadmin');
-          setUser({ id: 'demo', email: 'demo@app.local' });
-          setLoading(false);
+        const { data: { user: authUser }, error: authErr } = await supabase.auth.getUser();
+        if (!active) return;
+
+        if (authErr || !authUser) {
+          setUser(null);
+          setRole(null);
           return;
         }
 
-        const { data: { session } } = await supabase.auth.getSession();
-        if (session && session.user) {
-          setUser(session.user);
-          const { data: userData } = await supabase
-            .from('users')
-            .select('role')
-            .eq('id', session.user.id)
-            .single();
-          if (userData) {
-            setRole(userData.role);
-          }
-        }
+        setUser(authUser);
+        const { data: userData } = await supabase
+          .from('users')
+          .select('role')
+          .eq('id', authUser.id)
+          .single();
+
+        if (!active) return;
+        setRole(userData?.role || null);
       } catch (e) {
         console.error('Error fetching user role:', e);
+        if (active) {
+          setUser(null);
+          setRole(null);
+        }
       } finally {
-        setLoading(false);
+        if (active) setLoading(false);
       }
     }
-    getRole();
+
+    loadUserAndRole();
+
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!active) return;
+      if (event === 'SIGNED_OUT' || !session?.user) {
+        setUser(null);
+        setRole(null);
+        setLoading(false);
+        return;
+      }
+      setLoading(true);
+      loadUserAndRole();
+    });
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
   }, []);
 
   return { role, loading, user };

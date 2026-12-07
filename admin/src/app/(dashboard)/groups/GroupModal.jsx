@@ -33,19 +33,28 @@ export default function GroupModal({ isOpen, onClose, group, nazoratchis, monito
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    const trimmedName = (formData.name || '').trim();
+    const trimmedCourse = (formData.course_name || '').trim();
+    if (!trimmedName) return alert('Guruh nomi kiritilishi shart');
+    if (!trimmedCourse) return alert('Kurs nomi kiritilishi shart');
+
     setLoading(true);
 
     try {
+      if (!isEdit && !organizationId) {
+        throw new Error('Tashkilot aniqlanmadi');
+      }
+
       const payload = {
-        name: formData.name,
-        course_name: formData.course_name,
+        name: trimmedName,
+        course_name: trimmedCourse,
         education_type: formData.education_type,
         nazoratchi_id: formData.nazoratchi_id || null,
         monitor_id: formData.monitor_id || null,
-        organization_id: organizationId,
       };
-
-      console.log("Supabase Insert Payload:", payload);
+      if (organizationId) {
+        payload.organization_id = organizationId;
+      }
 
       let error;
       if (isEdit) {
@@ -69,8 +78,8 @@ export default function GroupModal({ isOpen, onClose, group, nazoratchis, monito
 
   const footer = (
     <>
-      <button className="btn btn-secondary" onClick={onClose} disabled={loading}>Bekor qilish</button>
-      <button className="btn btn-primary" onClick={handleSubmit} disabled={loading}>
+      <button type="button" className="btn btn-secondary" onClick={onClose} disabled={loading}>Bekor qilish</button>
+      <button type="submit" form="group-modal-form" className="btn btn-primary" disabled={loading}>
         {loading ? 'Saqlanmoqda...' : 'Saqlash'}
       </button>
     </>
@@ -82,8 +91,9 @@ export default function GroupModal({ isOpen, onClose, group, nazoratchis, monito
       onClose={onClose}
       title={isEdit ? "Guruhni tahrirlash" : "Yangi guruh qo'shish"}
       footer={footer}
+      disableClose={loading}
     >
-      <form className={styles.form} onSubmit={handleSubmit}>
+      <form id="group-modal-form" className={styles.form} onSubmit={handleSubmit}>
         <div className="form-group">
           <label>Ta'lim turi *</label>
           <select

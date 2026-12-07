@@ -46,7 +46,7 @@ export default function TeacherModal({ isOpen, onClose, teacher, academicYear, o
           phone: teacher.phone || '',
           education_type: teacher.education_type || 'qayta_tayyorlov',
           degree: teacher.degree || '',
-          max_hours: teacher.max_hours || 120
+          max_hours: teacher.max_hours ?? 120
         });
         // Map existing subjects
         const subjectsList = teacher.teacher_subjects?.map(ts => ({
@@ -92,7 +92,7 @@ export default function TeacherModal({ isOpen, onClose, teacher, academicYear, o
         ]);
       }
     }
-  }, [isOpen, teacher]);
+  }, [isOpen, teacher, academicYear]);
 
   async function fetchOrgId() {
     const { data: { user } } = await supabase.auth.getUser();
@@ -108,38 +108,98 @@ export default function TeacherModal({ isOpen, onClose, teacher, academicYear, o
   }
 
   const handleAddSubjectRow = () => {
-    setAssignedSubjects([
-      ...assignedSubjects,
-      { id: 'new-' + Date.now(), subject_id: '', new_subject_name: '', allocated_theory_hours: 0, allocated_practice_hours: 0, completed_theory_hours: 0, completed_practice_hours: 0 }
+    setAssignedSubjects(prev => [
+      ...prev,
+      { id: 'new-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6), subject_id: '', new_subject_name: '', allocated_theory_hours: 0, allocated_practice_hours: 0, completed_theory_hours: 0, completed_practice_hours: 0 }
     ]);
   };
 
   const handleRemoveSubjectRow = (index) => {
-    setAssignedSubjects(assignedSubjects.filter((_, i) => i !== index));
+    setAssignedSubjects(prev => prev.filter((_, i) => i !== index));
   };
 
   const handleSubjectChange = (index, field, value) => {
-    const updated = [...assignedSubjects];
-    updated[index][field] = value;
+    setAssignedSubjects(prev =>
+      prev.map((row, i) => {
+        if (i !== index) return row;
+        const nextRow = { ...row, [field]: value };
 
-    // Auto-fill allocated theory and practice hours if subject_id is changed
-    if (field === 'subject_id' && value && value !== 'new_subject') {
-      const selectedSub = allSubjects.find(s => s.id === value);
-      if (selectedSub && DEFAULT_SUBJECT_HOURS[selectedSub.name] !== undefined) {
-        const hoursObj = DEFAULT_SUBJECT_HOURS[selectedSub.name];
-        updated[index]['allocated_theory_hours'] = hoursObj.theory;
-        updated[index]['allocated_practice_hours'] = hoursObj.practice;
-      }
-    }
-
-    setAssignedSubjects(updated);
+        // Auto-fill allocated theory and practice hours if subject_id is changed
+        if (field === 'subject_id' && value && value !== 'new_subject') {
+          const selectedSub = allSubjects.find(s => s.id === value);
+          if (selectedSub && DEFAULT_SUBJECT_HOURS[selectedSub.name] !== undefined) {
+            const hoursObj = DEFAULT_SUBJECT_HOURS[selectedSub.name];
+            nextRow.allocated_theory_hours = hoursObj.theory;
+            nextRow.allocated_practice_hours = hoursObj.practice;
+          }
+        }
+        return nextRow;
+      })
+    );
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!formData.full_name) {
+
+    const trimmedName = (formData.full_name || '').trim();
+    if (!trimmedName) {
       alert('Ism-sharif kiritilishi shart');
       return;
+    }
+
+    const eduTypes = (formData.education_type || '')
+      .split(',')
+      .map(s => s.trim())
+      .filter(Boolean);
+    if (eduTypes.length === 0) {
+      alert("Kamida bitta ta'lim turini tanlang");
+      return;
+    }
+
+    const parsedMaxHours = Number(formData.max_hours);
+    if (!Number.isFinite(parsedMaxHours) || parsedMaxHours < 0) {
+      alert("Yillik limit soati 0 dan kichik bo'lmasligi kerak");
+      return;
+    }
+
+    const activeRows = assignedSubjects.filter(as => !!as.subject_id);
+    const seenSubjectIds = new Set();
+    const seenCustomNames = new Set();
+
+    for (const as of activeRows) {
+      if (as.subject_id === 'new_subject') {
+        const customName = (as.new_subject_name || '').trim();
+        if (!customName) {
+          alert('Yangi fan nomini kiriting');
+          return;
+        }
+        const normName = customName.toLowerCase();
+        if (seenCustomNames.has(normName)) {
+          alert("Bir xil fan ikki marta tanlangan. Takroriy qatorni o'chiring.");
+          return;
+        }
+        seenCustomNames.add(normName);
+      } else {
+        if (seenSubjectIds.has(as.subject_id)) {
+          alert("Bir xil fan ikki marta tanlangan. Takroriy qatorni o'chiring.");
+          return;
+        }
+        seenSubjectIds.add(as.subject_id);
+      }
+
+      const hourFields = [
+        as.allocated_theory_hours,
+        as.allocated_practice_hours,
+        as.completed_theory_hours,
+        as.completed_practice_hours,
+      ];
+      if (hourFields.some(val => {
+        const num = Number(val === '' || val === null || val === undefined ? 0 : val);
+        return !Number.isFinite(num) || num < 0;
+      })) {
+        alert("Soat qiymatlari 0 dan kichik bo'lmasligi kerak");
+        return;
+      }
     }
 
     setLoading(true);
@@ -149,61 +209,22 @@ export default function TeacherModal({ isOpen, onClose, teacher, academicYear, o
       if (!currentOrgId) {
         const { data: { user } } = await supabase.auth.getUser();
         const { data } = await supabase.from('users').select('organization_id').eq('id', user?.id).single();
-        currentOrgId = data?.organization_id || '11111111-1111-1111-1111-111111111111';
+        currentOrgId = data?.organization_id;
+        if (!currentOrgId) throw new Error('Tashkilot topilmadi');
       }
 
-      let teacherId = teacher?.id;
-
-      // 1. Insert or Update Teacher
-      if (isEdit) {
-        const { error } = await supabase
-          .from('teachers')
-          .update({
-            full_name: formData.full_name,
-            phone: formData.phone,
-            education_type: formData.education_type,
-            degree: formData.degree || null,
-            max_hours: parseInt(formData.max_hours) || 120
-          })
-          .eq('id', teacher.id);
-        if (error) throw error;
-      } else {
-        const { data, error } = await supabase
-          .from('teachers')
-          .insert({
-            organization_id: currentOrgId,
-            full_name: formData.full_name,
-            phone: formData.phone,
-            education_type: formData.education_type,
-            degree: formData.degree || null,
-            max_hours: parseInt(formData.max_hours) || 120
-          })
-          .select('id')
-          .single();
-        if (error) throw error;
-        teacherId = data.id;
-      }
-
-      // 2. Process subjects (clean delete & insert new)
-      const { error: delErr } = await supabase
-        .from('teacher_subjects')
-        .delete()
-        .eq('teacher_id', teacherId)
-        .eq('academic_year', academicYear);
-      if (delErr) throw delErr;
-
-      for (const as of assignedSubjects) {
+      // 1. Resolve all custom subjects first BEFORE mutating teacher_subjects
+      const resolvedRows = [];
+      const resolvedSubjectIds = new Set();
+      for (const as of activeRows) {
         let finalSubjectId = as.subject_id;
-
-        // If it's a new custom subject, insert it first
-        if (as.subject_id === 'new_subject') {
-          if (!as.new_subject_name) continue;
-          
+        if (finalSubjectId === 'new_subject') {
+          const customName = as.new_subject_name.trim();
           const { data: subData, error: subErr } = await supabase
             .from('subjects')
             .upsert({
               organization_id: currentOrgId,
-              name: as.new_subject_name
+              name: customName
             }, { onConflict: 'organization_id,name' })
             .select('id')
             .single();
@@ -212,27 +233,87 @@ export default function TeacherModal({ isOpen, onClose, teacher, academicYear, o
           finalSubjectId = subData.id;
         }
 
-        if (finalSubjectId) {
-          const theoryAlloc = parseInt(as.allocated_theory_hours) || 0;
-          const practiceAlloc = parseInt(as.allocated_practice_hours) || 0;
-          const theoryComp = parseInt(as.completed_theory_hours) || 0;
-          const practiceComp = parseInt(as.completed_practice_hours) || 0;
-
-          const { error: tsErr } = await supabase
-            .from('teacher_subjects')
-            .insert({
-              teacher_id: teacherId,
-              subject_id: finalSubjectId,
-              allocated_hours: theoryAlloc + practiceAlloc,
-              completed_hours: theoryComp + practiceComp,
-              allocated_theory_hours: theoryAlloc,
-              allocated_practice_hours: practiceAlloc,
-              completed_theory_hours: theoryComp,
-              completed_practice_hours: practiceComp,
-              academic_year: academicYear
-            });
-          if (tsErr) throw tsErr;
+        if (resolvedSubjectIds.has(finalSubjectId)) {
+          throw new Error("Bir xil fan ikki marta tanlangan. Takroriy qatorni o'chiring.");
         }
+        resolvedSubjectIds.add(finalSubjectId);
+
+        const theoryAlloc = Math.floor(Number(as.allocated_theory_hours) || 0);
+        const practiceAlloc = Math.floor(Number(as.allocated_practice_hours) || 0);
+        const theoryComp = Math.floor(Number(as.completed_theory_hours) || 0);
+        const practiceComp = Math.floor(Number(as.completed_practice_hours) || 0);
+
+        resolvedRows.push({
+          subject_id: finalSubjectId,
+          allocated_hours: theoryAlloc + practiceAlloc,
+          completed_hours: theoryComp + practiceComp,
+          allocated_theory_hours: theoryAlloc,
+          allocated_practice_hours: practiceAlloc,
+          completed_theory_hours: theoryComp,
+          completed_practice_hours: practiceComp,
+        });
+      }
+
+      // 2. Insert or Update Teacher
+      let teacherId = teacher?.id;
+      const teacherPayload = {
+        full_name: trimmedName,
+        phone: (formData.phone || '').trim() || null,
+        education_type: eduTypes.join(','),
+        degree: formData.degree || null,
+        max_hours: Math.floor(parsedMaxHours)
+      };
+
+      if (isEdit) {
+        const { error } = await supabase
+          .from('teachers')
+          .update(teacherPayload)
+          .eq('id', teacher.id);
+        if (error) throw error;
+      } else {
+        const { data, error } = await supabase
+          .from('teachers')
+          .insert({
+            organization_id: currentOrgId,
+            ...teacherPayload
+          })
+          .select('id')
+          .single();
+        if (error) throw error;
+        teacherId = data.id;
+      }
+
+      // 3. Upsert kept/new teacher_subjects non-destructively first
+      if (resolvedRows.length > 0) {
+        const upsertPayload = resolvedRows.map(r => ({
+          teacher_id: teacherId,
+          academic_year: academicYear,
+          ...r
+        }));
+        const { error: upsertErr } = await supabase
+          .from('teacher_subjects')
+          .upsert(upsertPayload, { onConflict: 'teacher_id,subject_id,academic_year' });
+        if (upsertErr) throw upsertErr;
+      }
+
+      // 4. Delete only subject links that the user removed for this academic year
+      const { data: existingLinks, error: existingErr } = await supabase
+        .from('teacher_subjects')
+        .select('id, subject_id')
+        .eq('teacher_id', teacherId)
+        .eq('academic_year', academicYear);
+      if (existingErr) throw existingErr;
+
+      const removedIds = (existingLinks || [])
+        .filter(link => !resolvedSubjectIds.has(link.subject_id))
+        .map(link => link.id);
+
+      if (removedIds.length > 0) {
+        const { error: delErr } = await supabase
+          .from('teacher_subjects')
+          .delete()
+          .in('id', removedIds);
+        if (delErr) throw delErr;
       }
 
       onSuccess?.();
@@ -247,10 +328,10 @@ export default function TeacherModal({ isOpen, onClose, teacher, academicYear, o
 
   const footer = (
     <div className={styles.modalFooter}>
-      <button className="btn btn-secondary" onClick={onClose} disabled={loading}>
+      <button type="button" className="btn btn-secondary" onClick={onClose} disabled={loading}>
         Bekor qilish
       </button>
-      <button className="btn btn-primary" onClick={handleSubmit} disabled={loading}>
+      <button type="submit" form="teacher-modal-form" className="btn btn-primary" disabled={loading}>
         {loading ? 'Saqlanmoqda...' : 'Saqlash'}
       </button>
     </div>
@@ -263,8 +344,9 @@ export default function TeacherModal({ isOpen, onClose, teacher, academicYear, o
       title={isEdit ? "O'qituvchini tahrirlash" : "Yangi o'qituvchi qo'shish"}
       footer={footer}
       large={true}
+      disableClose={loading}
     >
-      <form onSubmit={handleSubmit} className={styles.form}>
+      <form id="teacher-modal-form" onSubmit={handleSubmit} className={styles.form}>
         <div className="form-group">
           <label>F.I.Sh. *</label>
           <input

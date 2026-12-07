@@ -1,8 +1,15 @@
 'use client';
 import { useState, useEffect, useMemo } from 'react';
 import { supabase } from '@/lib/supabase';
-import { Download, Search, Filter } from 'lucide-react';
+import { Download, Search } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import {
+  calculateAcademicHours,
+  isLessonDeducted,
+  getManualSubjectHours,
+} from '@/lib/academicHours';
+import { fetchAllRows } from '@/lib/supabasePagination';
+import { sanitizeExcelText } from '@/lib/exportUtils';
 import styles from './page.module.css';
 
 export default function TeacherAnalyticsTab() {
@@ -21,37 +28,29 @@ export default function TeacherAnalyticsTab() {
   async function fetchAnalytics() {
     setLoading(true);
     try {
-      // Fetch all teachers with base hours
-      const { data: teachers, error: tErr } = await supabase
-        .from('teachers')
-        .select(`
-          id, full_name,
-          teacher_subjects (
-            subject_id,
-            completed_theory_hours,
-            completed_practice_hours,
-            subjects ( name )
-          )
-        `);
-      if (tErr) throw tErr;
+      const [teachers, lessons] = await Promise.all([
+        fetchAllRows(() =>
+          supabase.from('teachers').select(`
+            id, full_name,
+            teacher_subjects (
+              subject_id,
+              completed_hours,
+              completed_theory_hours,
+              completed_practice_hours,
+              subjects ( name )
+            )
+          `)
+        ),
+        fetchAllRows(() =>
+          supabase.from('lessons').select(`
+            id, teacher_id, subject_id, group_id, lesson_date, start_time, end_time,
+            subjects ( name ),
+            groups ( name )
+          `)
+        ),
+      ]);
 
-      // Fetch all lessons that have passed (start_time + 1 hour < now)
-      const now = new Date(new Date().getTime() + 5 * 60 * 60 * 1000); // UZ time
-      const { data: lessons, error: lErr } = await supabase
-        .from('lessons')
-        .select(`
-          id, teacher_id, subject_id, group_id, lesson_date, start_time, end_time,
-          subjects ( name ),
-          groups ( name )
-        `);
-      if (lErr) throw lErr;
-
-      const passedLessons = lessons.filter(l => {
-        const start = l.start_time || '09:00';
-        const lessonStart = new Date(`${l.lesson_date}T${start.substring(0, 5)}:00+05:00`);
-        lessonStart.setHours(lessonStart.getHours() + 1);
-        return lessonStart < now;
-      });
+      const passedLessons = lessons.filter(l => isLessonDeducted(l.lesson_date, l.start_time));
 
       // Build the hierarchical data: Teacher -> Subject -> Group -> Hours
       const analyticsMap = {};
@@ -65,14 +64,14 @@ export default function TeacherAnalyticsTab() {
           subjects: {},
           totalHours: 0
         };
-        
-        // Add manual base hours first
+
+        // Add manual base hours across academic years without overwriting
         t.teacher_subjects?.forEach(ts => {
           if (!ts.subject_id) return;
-          const subName = ts.subjects?.name || 'Noma\'lum fan';
+          const subName = ts.subjects?.name || "Noma'lum fan";
           subSet.add(subName);
-          
-          const baseHours = (ts.completed_theory_hours || 0) + (ts.completed_practice_hours || 0);
+
+          const baseHours = getManualSubjectHours(ts);
           if (baseHours > 0) {
             if (!analyticsMap[t.id].subjects[ts.subject_id]) {
               analyticsMap[t.id].subjects[ts.subject_id] = {
@@ -81,11 +80,15 @@ export default function TeacherAnalyticsTab() {
                 subjectTotal: 0
               };
             }
-            // Put it in a fake group called 'Guruhsiz (Eski qoldiq)'
-            analyticsMap[t.id].subjects[ts.subject_id].groups['base'] = {
-              groupName: 'Guruhsiz (Eski qoldiq)',
-              hours: baseHours
-            };
+            grpSet.add('Guruhsiz (Eski qoldiq)');
+            if (analyticsMap[t.id].subjects[ts.subject_id].groups['base']) {
+              analyticsMap[t.id].subjects[ts.subject_id].groups['base'].hours += baseHours;
+            } else {
+              analyticsMap[t.id].subjects[ts.subject_id].groups['base'] = {
+                groupName: 'Guruhsiz (Eski qoldiq)',
+                hours: baseHours
+              };
+            }
             analyticsMap[t.id].subjects[ts.subject_id].subjectTotal += baseHours;
             analyticsMap[t.id].totalHours += baseHours;
           }
@@ -95,17 +98,17 @@ export default function TeacherAnalyticsTab() {
       // Process real lessons
       passedLessons.forEach(l => {
         if (!l.teacher_id || !l.subject_id) return;
-        
+
         const tId = l.teacher_id;
         const sId = l.subject_id;
         const gId = l.group_id || 'unknown';
-        const subName = l.subjects?.name || 'Noma\'lum fan';
-        const grpName = l.groups?.name || 'Noma\'lum guruh';
-        
+        const subName = l.subjects?.name || "Noma'lum fan";
+        const grpName = l.groups?.name || "Noma'lum guruh";
+
         subSet.add(subName);
         grpSet.add(grpName);
 
-        if (!analyticsMap[tId]) return; // Or create a generic one
+        if (!analyticsMap[tId]) return;
 
         if (!analyticsMap[tId].subjects[sId]) {
           analyticsMap[tId].subjects[sId] = {
@@ -122,26 +125,13 @@ export default function TeacherAnalyticsTab() {
           };
         }
 
-        let lessonHours = 2; 
-        if (l.start_time && l.end_time) {
-          const [sh, sm] = l.start_time.split(':').map(Number);
-          const [eh, em] = l.end_time.split(':').map(Number);
-          if (!isNaN(sh) && !isNaN(eh)) {
-            const totalMinutes = (eh * 60 + em) - (sh * 60 + sm);
-            if (totalMinutes > 0) {
-              // 40 mins = 1 acad hour, 80 mins = 2 acad hours
-              lessonHours = Math.round(totalMinutes / 40);
-              if (lessonHours === 0) lessonHours = 1; // minimum 1
-            }
-          }
-        }
+        const lessonHours = calculateAcademicHours(l.start_time, l.end_time);
 
         analyticsMap[tId].subjects[sId].groups[gId].hours += lessonHours;
         analyticsMap[tId].subjects[sId].subjectTotal += lessonHours;
         analyticsMap[tId].totalHours += lessonHours;
       });
 
-      // Flatten into array and filter out 0 hour teachers
       const flatData = Object.values(analyticsMap)
         .filter(t => t.totalHours > 0)
         .sort((a, b) => b.totalHours - a.totalHours);
@@ -149,7 +139,6 @@ export default function TeacherAnalyticsTab() {
       setUniqueSubjects(Array.from(subSet).sort());
       setUniqueGroups(Array.from(grpSet).sort());
       setData(flatData);
-
     } catch (err) {
       console.error(err);
       alert('Xatolik yuz berdi');
@@ -158,22 +147,59 @@ export default function TeacherAnalyticsTab() {
     }
   }
 
+  const filteredData = useMemo(() => {
+    const searchLower = search.toLowerCase();
+    return data
+      .filter(t => t.teacherName.toLowerCase().includes(searchLower))
+      .map(t => {
+        const filteredSubjects = {};
+        let filteredTotal = 0;
+
+        Object.entries(t.subjects).forEach(([subId, sub]) => {
+          if (filterSubject !== 'all' && sub.subjectName !== filterSubject) return;
+
+          const filteredGroups = {};
+          let subTotal = 0;
+          Object.entries(sub.groups).forEach(([grpId, grp]) => {
+            if (filterGroup !== 'all' && grp.groupName !== filterGroup) return;
+            filteredGroups[grpId] = grp;
+            subTotal += grp.hours;
+          });
+
+          if (Object.keys(filteredGroups).length > 0) {
+            filteredSubjects[subId] = {
+              ...sub,
+              groups: filteredGroups,
+              subjectTotal: subTotal
+            };
+            filteredTotal += subTotal;
+          }
+        });
+
+        return {
+          ...t,
+          subjects: filteredSubjects,
+          totalHours: filteredTotal
+        };
+      })
+      .filter(t => Object.keys(t.subjects).length > 0);
+  }, [data, search, filterSubject, filterGroup]);
+
   const exportToExcel = () => {
     const exportData = [];
     filteredData.forEach(t => {
       Object.values(t.subjects).forEach(sub => {
         Object.values(sub.groups).forEach(grp => {
           exportData.push({
-            "O'qituvchi F.I.Sh": t.teacherName,
-            "Fan": sub.subjectName,
-            "Guruh": grp.groupName,
+            "O'qituvchi F.I.Sh": sanitizeExcelText(t.teacherName),
+            "Fan": sanitizeExcelText(sub.subjectName),
+            "Guruh": sanitizeExcelText(grp.groupName),
             "O'tilgan soat": grp.hours
           });
         });
       });
-      // Add a total row for the teacher
       exportData.push({
-        "O'qituvchi F.I.Sh": t.teacherName + ' (JAMI)',
+        "O'qituvchi F.I.Sh": sanitizeExcelText(t.teacherName + ' (JAMI)'),
         "Fan": '',
         "Guruh": '',
         "O'tilgan soat": t.totalHours
@@ -183,37 +209,12 @@ export default function TeacherAnalyticsTab() {
     const worksheet = XLSX.utils.json_to_sheet(exportData);
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, "O'qituvchilar Tahlili");
-    
-    // Auto fit
+
     const max_len = [30, 25, 20, 15];
     worksheet['!cols'] = max_len.map(w => ({ wch: w }));
 
     XLSX.writeFile(workbook, "Oqituvchilar_Jami_Tahlil.xlsx");
   };
-
-  const filteredData = useMemo(() => {
-    return data.filter(t => {
-      const matchSearch = t.teacherName.toLowerCase().includes(search.toLowerCase());
-      
-      let matchSub = filterSubject === 'all';
-      let matchGrp = filterGroup === 'all';
-
-      if (!matchSub || !matchGrp) {
-        let hasSub = false;
-        let hasGrp = false;
-        Object.values(t.subjects).forEach(sub => {
-          if (sub.subjectName === filterSubject) hasSub = true;
-          Object.values(sub.groups).forEach(grp => {
-            if (grp.groupName === filterGroup) hasGrp = true;
-          });
-        });
-        if (filterSubject !== 'all' && !hasSub) return false;
-        if (filterGroup !== 'all' && !hasGrp) return false;
-      }
-
-      return matchSearch;
-    });
-  }, [data, search, filterSubject, filterGroup]);
 
   if (loading) return <div style={{ padding: '2rem', textAlign: 'center' }}>Yuklanmoqda...</div>;
 
@@ -272,7 +273,7 @@ export default function TeacherAnalyticsTab() {
                 <tr key={t.teacherId}>
                   <td style={{ fontWeight: 'bold' }}>
                     {t.teacherName}
-                    <br/>
+                    <br />
                     <span style={{ fontSize: '0.8rem', color: 'var(--primary)' }}>Jami soat: {t.totalHours}</span>
                   </td>
                   <td colSpan={3} style={{ padding: 0, border: 'none' }}>

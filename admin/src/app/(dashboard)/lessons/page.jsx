@@ -6,6 +6,16 @@ import Link from 'next/link';
 import { FileSpreadsheet } from 'lucide-react';
 import ExcelLessonsImport from '@/components/ExcelLessonsImport/ExcelLessonsImport';
 import Modal from '@/components/Modal/Modal';
+import {
+  calculateAcademicHours,
+  isLessonDeducted,
+  getTashkentTodayStr,
+  formatDateUz,
+  teacherMatchesEducationType,
+  getManualSubjectHours,
+  DEFAULT_TEACHER_MAX_HOURS,
+} from '@/lib/academicHours';
+import { fetchAllRows } from '@/lib/supabasePagination';
 import styles from './page.module.css';
 
 export default function LessonsPage() {
@@ -31,7 +41,7 @@ export default function LessonsPage() {
 
   const [formData, setFormData] = useState({
     group_id: '',
-    lesson_date: new Date().toISOString().split('T')[0],
+    lesson_date: getTashkentTodayStr(),
     title: '',
     start_time: '09:00',
     end_time: '13:00',
@@ -68,52 +78,51 @@ export default function LessonsPage() {
   }
 
   async function fetchTeachers() {
-    const { data } = await supabase
-      .from('teachers')
-      .select(`
-        id, 
-        full_name, 
-        education_type,
-        max_hours,
-        teacher_subjects(completed_hours)
-      `)
-      .order('full_name');
-    if (data) {
-      const todayStr = new Date(new Date().getTime() + 5 * 60 * 60 * 1000).toISOString().split('T')[0];
-      const teachersWithStats = await Promise.all(data.map(async (t) => {
-        const { data: lesData } = await supabase
+    const [{ data }, allLessons] = await Promise.all([
+      supabase
+        .from('teachers')
+        .select(`
+          id, 
+          full_name, 
+          education_type,
+          max_hours,
+          teacher_subjects(completed_hours, completed_theory_hours, completed_practice_hours)
+        `)
+        .order('full_name'),
+      fetchAllRows(() =>
+        supabase
           .from('lessons')
-          .select('lesson_date, start_time, end_time')
-          .eq('teacher_id', t.id);
-        
-        const manualCompleted = t.teacher_subjects?.reduce((sum, ts) => sum + (ts.completed_hours || 0), 0) || 0;
+          .select('teacher_id, lesson_date, start_time, end_time')
+          .not('teacher_id', 'is', null)
+      ),
+    ]);
+
+    if (data) {
+      const lessonsByTeacher = new Map();
+      for (const l of allLessons) {
+        if (!lessonsByTeacher.has(l.teacher_id)) lessonsByTeacher.set(l.teacher_id, []);
+        lessonsByTeacher.get(l.teacher_id).push(l);
+      }
+
+      const teachersWithStats = data.map((t) => {
+        const lesData = lessonsByTeacher.get(t.id) || [];
+        const manualCompleted = t.teacher_subjects?.reduce((sum, ts) => sum + getManualSubjectHours(ts), 0) || 0;
 
         // Soat faqat dars boshlanganidan 1 soat o'tgach ayriladi
-        const now = new Date(new Date().getTime() + 5 * 60 * 60 * 1000); // UZ time
-        const startedLessons = (lesData || []).filter(l => {
-          const start = l.start_time || '09:00';
-          const lessonStart = new Date(`${l.lesson_date}T${start.substring(0, 5)}:00+05:00`);
-          lessonStart.setHours(lessonStart.getHours() + 1);
-          return lessonStart < now;
-        });
-        const dynamicHours = startedLessons.reduce((sum, l) => {
-          const start = l.start_time || '09:00';
-          const end = l.end_time || '13:00';
-          const [startH, startM] = start.substring(0, 5).split(':').map(Number);
-          const [endH, endM] = end.substring(0, 5).split(':').map(Number);
-          const totalMinutes = (endH * 60 + endM) - (startH * 60 + startM);
-          const hours = totalMinutes > 0 ? Math.floor((totalMinutes + 10) / 90) * 2 : 2;
-          return sum + hours;
-        }, 0);
+        const dynamicHours = lesData
+          .filter(l => isLessonDeducted(l.lesson_date, l.start_time))
+          .reduce((sum, l) => sum + calculateAcademicHours(l.start_time, l.end_time), 0);
 
         const completedHours = manualCompleted + dynamicHours;
-        
+        const maxLimit = t.max_hours || DEFAULT_TEACHER_MAX_HOURS;
+
         return {
           ...t,
+          max_hours: maxLimit,
           completed_hours: completedHours,
-          limit_reached: completedHours >= (t.max_hours || 120)
+          limit_reached: completedHours >= maxLimit
         };
-      }));
+      });
       setTeachers(teachersWithStats);
     }
   }
@@ -148,27 +157,30 @@ export default function LessonsPage() {
         }
       }
       
-      const { data, error } = await supabase
-        .from('lessons')
-        .select(`
-          id,
-          title,
-          lesson_date,
-          group_id,
-          schedule_id,
-          teacher_id,
-          subject_id,
-          lesson_type,
-          groups ( name, course_name, education_type, status ),
-          users!lessons_created_by_fkey ( full_name ),
-          teachers ( full_name ),
-          subjects ( name ),
-          attendance ( status )
-        `)
-        .order('lesson_date', { ascending: false });
-      
-      if (error) throw error;
-      setLessons(data || []);
+      const data = await fetchAllRows(() =>
+        supabase
+          .from('lessons')
+          .select(`
+            id,
+            title,
+            lesson_date,
+            start_time,
+            end_time,
+            group_id,
+            schedule_id,
+            teacher_id,
+            subject_id,
+            lesson_type,
+            groups ( name, course_name, education_type, status ),
+            users!lessons_created_by_fkey ( full_name ),
+            teachers ( full_name ),
+            subjects ( name ),
+            attendance ( status )
+          `)
+          .order('lesson_date', { ascending: false })
+      );
+
+      setLessons(data);
     } catch (error) {
       console.error('Error fetching lessons:', error);
     } finally {
@@ -235,7 +247,7 @@ export default function LessonsPage() {
       setShowModal(false);
       setFormData({
         group_id: '',
-        lesson_date: new Date().toISOString().split('T')[0],
+        lesson_date: getTashkentTodayStr(),
         title: '',
         start_time: '09:00',
         end_time: '13:00',
@@ -246,6 +258,7 @@ export default function LessonsPage() {
       });
       fetchLessons(true);
       fetchSchedules();
+      fetchTeachers();
     } catch (err) {
       console.error(err);
       alert('Xatolik yuz berdi: ' + err.message);
@@ -256,6 +269,8 @@ export default function LessonsPage() {
 
   const handleEditClick = (lesson) => {
     const { startTime, endTime, cleanTitle } = parseLessonTitle(lesson.title, lesson.schedule_id, schedules);
+    const actualStart = lesson.start_time ? lesson.start_time.substring(0, 5) : startTime;
+    const actualEnd = lesson.end_time ? lesson.end_time.substring(0, 5) : endTime;
     const assigned = lesson.teacher_id 
       ? teacherSubjects.filter(ts => ts.teacher_id === lesson.teacher_id).map(ts => ts.subject_id)
       : [];
@@ -266,8 +281,8 @@ export default function LessonsPage() {
       group_id: lesson.group_id || '',
       lesson_date: lesson.lesson_date || '',
       title: cleanTitle,
-      start_time: startTime,
-      end_time: endTime,
+      start_time: actualStart,
+      end_time: actualEnd,
       subject_id: (lesson.subject_id && isAssigned) ? lesson.subject_id : (lesson.subject_id ? 'custom_subject' : ''),
       teacher_id: lesson.teacher_id || '',
       custom_subject_name: (!isAssigned && lesson.subject_id) ? (subjects.find(s => s.id === lesson.subject_id)?.name || '') : '',
@@ -301,6 +316,7 @@ export default function LessonsPage() {
       setShowEditModal(false);
       fetchLessons(true);
       fetchSchedules();
+      fetchTeachers();
     } catch (err) {
       console.error(err);
       alert('Xatolik yuz berdi: ' + err.message);
@@ -319,6 +335,7 @@ export default function LessonsPage() {
       
       if (error) throw error;
       fetchLessons(true);
+      fetchTeachers();
     } catch (err) {
       console.error(err);
       alert("O'chirishda xatolik: " + err.message);
@@ -328,16 +345,16 @@ export default function LessonsPage() {
   // Filter logic for teachers
   const selectedFormGroup = groups.find(g => g.id === formData.group_id);
   const groupEduType = selectedFormGroup?.education_type;
-  
+
   const displayTeachers = groupEduType
-    ? teachers.filter(t => t.education_type === groupEduType || t.education_type === 'ikkalasi')
+    ? teachers.filter(t => teacherMatchesEducationType(t.education_type, groupEduType))
     : teachers;
 
   const selectedEditGroup = groups.find(g => g.id === editFormData.group_id);
   const editGroupEduType = selectedEditGroup?.education_type;
-  
+
   const displayEditTeachers = editGroupEduType
-    ? teachers.filter(t => t.education_type === editGroupEduType || t.education_type === 'ikkalasi')
+    ? teachers.filter(t => teacherMatchesEducationType(t.education_type, editGroupEduType))
     : teachers;
 
   const addAssignedSubs = formData.teacher_id
@@ -450,7 +467,7 @@ export default function LessonsPage() {
                         <td>
                           <div className={styles.dateWrapper}>
                             <Calendar size={14} className={styles.dateIcon} />
-                            {new Date(lesson.lesson_date).toLocaleDateString('uz-UZ')}
+                            {formatDateUz(lesson.lesson_date)}
                           </div>
                         </td>
                         <td style={{ fontWeight: 'bold' }}>{lesson.groups?.name || 'Noma\'lum'}</td>
@@ -539,7 +556,18 @@ export default function LessonsPage() {
             <select 
               className="input" 
               value={formData.group_id}
-              onChange={(e) => setFormData({...formData, group_id: e.target.value, schedule_id: ''})}
+              onChange={(e) => {
+                const newGId = e.target.value;
+                const newG = groups.find(g => g.id === newGId);
+                const curTeacher = teachers.find(t => t.id === formData.teacher_id);
+                const keepTeacher = !newG?.education_type || !curTeacher || teacherMatchesEducationType(curTeacher.education_type, newG.education_type);
+                setFormData({
+                  ...formData,
+                  group_id: newGId,
+                  schedule_id: '',
+                  ...(keepTeacher ? {} : { teacher_id: '', subject_id: '', custom_subject_name: '' }),
+                });
+              }}
               required
             >
               <option value="">Guruhni tanlang</option>
@@ -622,7 +650,7 @@ export default function LessonsPage() {
               <option value="">O'qituvchini tanlang</option>
               {displayTeachers.map(t => (
                 <option key={t.id} value={t.id}>
-                  {t.full_name} {t.limit_reached ? `(Limit to'lgan: ${t.completed_hours}/${t.max_hours} s)` : `(${t.completed_hours}/${t.max_hours} s)`}
+                  {t.full_name} {t.limit_reached ? `(Limit to'lgan: ${t.completed_hours}/${t.max_hours || DEFAULT_TEACHER_MAX_HOURS} s)` : `(${t.completed_hours}/${t.max_hours || DEFAULT_TEACHER_MAX_HOURS} s)`}
                 </option>
               ))}
             </select>
@@ -712,7 +740,18 @@ export default function LessonsPage() {
             <select 
               className="input" 
               value={editFormData.group_id}
-              onChange={(e) => setEditFormData({...editFormData, group_id: e.target.value, schedule_id: ''})}
+              onChange={(e) => {
+                const newGId = e.target.value;
+                const newG = groups.find(g => g.id === newGId);
+                const curTeacher = teachers.find(t => t.id === editFormData.teacher_id);
+                const keepTeacher = !newG?.education_type || !curTeacher || teacherMatchesEducationType(curTeacher.education_type, newG.education_type);
+                setEditFormData({
+                  ...editFormData,
+                  group_id: newGId,
+                  schedule_id: '',
+                  ...(keepTeacher ? {} : { teacher_id: '', subject_id: '', custom_subject_name: '' }),
+                });
+              }}
               required
             >
               <option value="">Guruhni tanlang</option>
@@ -795,7 +834,7 @@ export default function LessonsPage() {
               <option value="">O'qituvchini tanlang</option>
               {displayEditTeachers.map(t => (
                 <option key={t.id} value={t.id}>
-                  {t.full_name} {t.limit_reached ? `(Limit to'lgan: ${t.completed_hours}/${t.max_hours} s)` : `(${t.completed_hours}/${t.max_hours} s)`}
+                  {t.full_name} {t.limit_reached ? `(Limit to'lgan: ${t.completed_hours}/${t.max_hours || DEFAULT_TEACHER_MAX_HOURS} s)` : `(${t.completed_hours}/${t.max_hours || DEFAULT_TEACHER_MAX_HOURS} s)`}
                 </option>
               ))}
             </select>

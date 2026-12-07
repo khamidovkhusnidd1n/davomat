@@ -3,10 +3,20 @@ logs
 *.log
 .env
 .env.*
+admin/.env*
+bot/.env*
+*.pem
+*.key
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 lerna-debug.log*
+
+# Sensitive documents & exports
+po_extracted/
+tmp_oqituvchi/
+tmp_oqituvchi2/
+tmp_oqituvchi3/
 
 # Next.js
 admin/.next
@@ -31,4 +41,4 @@ teacher_app/app-release.apk
 .DS_Store
 Thumbs.db
 flutter.zip
-*.zip  
+*.zip

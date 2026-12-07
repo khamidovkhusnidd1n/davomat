@@ -1,7 +1,7 @@
 .overlay {
   position: fixed;
   inset: 0;
-  background: var(--overlay);
+  background: rgba(15, 23, 42, 0.55);
   backdrop-filter: blur(8px);
   z-index: 1000;
   display: flex;
@@ -11,9 +11,8 @@
 }
 
 .modal {
-  background: var(--bg-modal);
-  backdrop-filter: blur(var(--glass-blur));
-  border: 1px solid var(--glass-border);
+  background: var(--bg-primary);
+  border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-xl);
   width: 90%;
@@ -32,7 +31,7 @@
   align-items: center;
   justify-content: space-between;
   padding: 20px 24px;
-  border-bottom: 1px solid var(--border-primary);
+  border-bottom: 1px solid var(--border);
 }
 
 .title {
@@ -47,7 +46,7 @@
 .titleIcon {
   width: 36px;
   height: 36px;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   background: var(--gradient-primary);
   display: flex;
   align-items: center;
@@ -58,21 +57,26 @@
 .closeBtn {
   width: 36px;
   height: 36px;
-  border-radius: var(--radius-md);
-  background: var(--bg-tertiary);
-  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-sm);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
   display: flex;
   align-items: center;
   justify-content: center;
   color: var(--text-secondary);
   cursor: pointer;
-  transition: all var(--transition-fast);
+  transition: all 0.2s ease;
 }
 
-.closeBtn:hover {
+.closeBtn:hover:not(:disabled) {
   background: var(--error-light);
   color: var(--error);
   border-color: var(--error);
+}
+
+.closeBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .body {
@@ -85,42 +89,42 @@
   justify-content: flex-end;
   gap: 12px;
   padding: 16px 24px;
-  border-top: 1px solid var(--border-primary);
+  border-top: 1px solid var(--border);
 }
 
 .cancelBtn {
   padding: 10px 20px;
-  border-radius: var(--radius-md);
-  background: var(--bg-tertiary);
-  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-sm);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
   color: var(--text-secondary);
   font-weight: 500;
   font-size: 14px;
   cursor: pointer;
-  transition: all var(--transition-fast);
+  transition: all 0.2s ease;
 }
 
 .cancelBtn:hover {
-  background: var(--bg-input);
+  background: var(--border-light);
   color: var(--text-primary);
 }
 
 .confirmBtn {
   padding: 10px 24px;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   background: var(--gradient-primary);
   border: none;
   color: white;
   font-weight: 600;
   font-size: 14px;
   cursor: pointer;
-  transition: all var(--transition-fast);
-  box-shadow: 0 2px 8px var(--primary-glow);
+  transition: all 0.2s ease;
+  box-shadow: 0 2px 8px rgba(99, 102, 241, 0.25);
 }
 
 .confirmBtn:hover {
   transform: translateY(-1px);
-  box-shadow: 0 4px 16px var(--primary-glow);
+  box-shadow: 0 4px 16px rgba(99, 102, 241, 0.25);
 }
 
 .dangerBtn {

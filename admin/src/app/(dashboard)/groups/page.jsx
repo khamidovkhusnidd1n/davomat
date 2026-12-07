@@ -1,6 +1,8 @@
 'use client';
 import { useState, useEffect } from 'react';
 import { supabase } from '@/lib/supabase';
+import { fetchAllRows } from '@/lib/supabasePagination';
+import { STAFF_WRITE_ROLES } from '@/lib/roles';
 import { Search, Plus, Trash2, Edit2, BookOpen, FileSpreadsheet } from 'lucide-react';
 import GroupModal from './GroupModal';
 import SyllabusModal from './SyllabusModal';
@@ -12,6 +14,7 @@ export default function GroupsPage() {
   const [tutors, setTutors] = useState([]);
   const [monitors, setMonitors] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState('');
   const [search, setSearch] = useState('');
   const [showModal, setShowModal] = useState(false);
   const [showSyllabus, setShowSyllabus] = useState(false);
@@ -20,11 +23,14 @@ export default function GroupsPage() {
   const [organizationId, setOrganizationId] = useState(null);
   const [userRole, setUserRole] = useState(null);
 
+  const canWrite = STAFF_WRITE_ROLES.includes(userRole);
+
   useEffect(() => {
     fetchData();
   }, []);
 
   async function fetchData(silent = false) {
+    setFetchError('');
     try {
       if (!silent) setLoading(true);
       const { data: { user } } = await supabase.auth.getUser();
@@ -36,37 +42,46 @@ export default function GroupsPage() {
         }
       }
       
-      const [groupsRes, nazoratchisRes, monitorsRes] = await Promise.all([
-        supabase.from('groups').select(`
-          id,
-          name,
-          course_name,
-          education_type,
-          status,
-          nazoratchi_id,
-          monitor_id,
-          created_at,
-          nazoratchi:users!groups_nazoratchi_id_fkey(full_name),
-          monitor:users!groups_monitor_id_fkey(full_name),
-          students(count)
-        `),
-        supabase.from('users').select('id, full_name').eq('role', 'nazoratchi'),
-        supabase.from('users').select('id, full_name').eq('role', 'monitor')
+      const [groupsList, nazoratchisList, monitorsList] = await Promise.all([
+        fetchAllRows(() =>
+          supabase
+            .from('groups')
+            .select(`
+              id,
+              name,
+              course_name,
+              education_type,
+              status,
+              nazoratchi_id,
+              monitor_id,
+              created_at,
+              nazoratchi:users!groups_nazoratchi_id_fkey(full_name),
+              monitor:users!groups_monitor_id_fkey(full_name),
+              students(count)
+            `)
+            .order('id', { ascending: true })
+        ),
+        fetchAllRows(() =>
+          supabase.from('users').select('id, full_name').eq('role', 'nazoratchi').order('id', { ascending: true })
+        ),
+        fetchAllRows(() =>
+          supabase.from('users').select('id, full_name').eq('role', 'monitor').order('id', { ascending: true })
+        ),
       ]);
       
-      if (groupsRes.error) throw groupsRes.error;
-      setGroups(groupsRes.data || []);
-      setTutors(nazoratchisRes.data || []);
-      setMonitors(monitorsRes.data || []);
+      setGroups(groupsList || []);
+      setTutors(nazoratchisList || []);
+      setMonitors(monitorsList || []);
     } catch (error) {
       console.error('Error fetching data:', error);
+      setFetchError("Guruhlar ma'lumotlarini yuklashda xatolik: " + (error.message || "Noma'lum xato"));
     } finally {
       setLoading(false);
     }
   }
 
   const handleDelete = async (id) => {
-    if (!confirm('Rostdan ham o\'chirasizmi?')) return;
+    if (!confirm("Diqqat! Guruhni o'chirsangiz, unga bog'langan barcha dars jadvallari, darslar va davomat tarixi ham butunlay o'chib ketadi. O'chirish o'rniga arxivlash tavsiya etiladi.\n\nRostdan ham o'chirasizmi?")) return;
     try {
       const { error } = await supabase.from('groups').delete().eq('id', id);
       if (error) throw error;
@@ -101,6 +116,13 @@ export default function GroupsPage() {
 
   return (
     <div className={styles.container}>
+      {fetchError && (
+        <div style={{ marginBottom: 16, padding: '12px 16px', borderRadius: '8px', background: 'var(--error-light)', color: 'var(--error)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+          <span>{fetchError}</span>
+          <button type="button" className="btn btn-secondary" onClick={() => fetchData()}>Qayta urinish</button>
+        </div>
+      )}
+
       <div className={styles.header}>
         <div className={styles.searchWrapper}>
           <Search size={20} className={styles.searchIcon} />
@@ -112,12 +134,12 @@ export default function GroupsPage() {
             onChange={(e) => setSearch(e.target.value)}
           />
         </div>
-        {(userRole === 'sysadmin' || userRole === 'admin') && (
+        {canWrite && (
           <div style={{ display: 'flex', gap: '0.5rem' }}>
-            <button className="btn btn-secondary" onClick={() => setShowGroupsImport(true)}>
+            <button type="button" className="btn btn-secondary" onClick={() => setShowGroupsImport(true)}>
               <FileSpreadsheet size={18} /> Excel yuklash
             </button>
-            <button className="btn btn-primary" onClick={() => { setEditingGroup(null); setShowModal(true); }}>
+            <button type="button" className="btn btn-primary" onClick={() => { setEditingGroup(null); setShowModal(true); }}>
               <Plus size={18} /> Yangi Guruh
             </button>
           </div>
@@ -126,12 +148,14 @@ export default function GroupsPage() {
 
       <div className={styles.tabs} style={{ display: 'flex', gap: '1rem', marginBottom: '1rem' }}>
         <button 
+          type="button"
           className={`btn ${activeTab === 'active' ? 'btn-primary' : 'btn-secondary'}`}
           onClick={() => setActiveTab('active')}
         >
           Faol Guruhlar
         </button>
         <button 
+          type="button"
           className={`btn ${activeTab === 'archived' ? 'btn-primary' : 'btn-secondary'}`}
           onClick={() => setActiveTab('archived')}
         >
@@ -161,7 +185,7 @@ export default function GroupsPage() {
               <tbody>
                 {filteredGroups.length === 0 ? (
                   <tr>
-                    <td colSpan="8" className={styles.emptyText}>Ma'lumot topilmadi</td>
+                    <td colSpan="9" className={styles.emptyText}>Ma'lumot topilmadi</td>
                   </tr>
                 ) : (
                   filteredGroups.map((group) => (
@@ -184,7 +208,7 @@ export default function GroupsPage() {
                       <td>{group.monitor?.full_name || 'Biriktirilmagan'}</td>
                       <td>
                         <span className={styles.countBadge}>
-                          {group.students[0]?.count || 0} ta
+                          {group.students?.[0]?.count || 0} ta
                         </span>
                       </td>
                       <td>
@@ -192,18 +216,19 @@ export default function GroupsPage() {
                            {group.status === 'archived' ? 'Arxiv' : 'Faol'}
                         </span>
                       </td>
-                      <td>{new Date(group.created_at).toLocaleDateString('uz-UZ')}</td>
+                      <td>{group.created_at ? new Date(group.created_at).toLocaleDateString('uz-UZ') : '-'}</td>
                       <td>
                         <div className={styles.actions}>
-                          <button className={styles.actionBtn} title="Dars dasturi" onClick={() => { setEditingGroup(group); setShowSyllabus(true); }}>
+                          <button type="button" className={styles.actionBtn} title="Dars dasturi" onClick={() => { setEditingGroup(group); setShowSyllabus(true); }}>
                             <BookOpen size={16} />
                           </button>
-                          {(userRole === 'sysadmin' || userRole === 'admin') && (
+                          {canWrite && (
                             <>
-                              <button className={styles.actionBtn} title="Tahrirlash" onClick={() => { setEditingGroup(group); setShowModal(true); }}>
+                              <button type="button" className={styles.actionBtn} title="Tahrirlash" onClick={() => { setEditingGroup(group); setShowModal(true); }}>
                                 <Edit2 size={16} />
                               </button>
                               <button 
+                                type="button"
                                 className={styles.actionBtn} 
                                 style={{ color: group.status === 'archived' ? '#10B981' : '#F59E0B' }}
                                 title={group.status === 'archived' ? 'Faollashtirish' : 'Arxivlash'} 
@@ -211,7 +236,7 @@ export default function GroupsPage() {
                               >
                                 {group.status === 'archived' ? '♻️' : '📦'}
                               </button>
-                              <button className={`${styles.actionBtn} ${styles.danger}`} title="O'chirish" onClick={() => handleDelete(group.id)}>
+                              <button type="button" className={`${styles.actionBtn} ${styles.danger}`} title="O'chirish" onClick={() => handleDelete(group.id)}>
                                 <Trash2 size={16} />
                               </button>
                             </>
@@ -240,6 +265,7 @@ export default function GroupsPage() {
         isOpen={showSyllabus}
         onClose={() => setShowSyllabus(false)}
         group={editingGroup}
+        canWrite={canWrite}
       />
       <ExcelGroupsImport
         isOpen={showGroupsImport}

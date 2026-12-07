@@ -29,6 +29,7 @@ export default function ExcelImport({ isOpen, onClose, groups, organizationId, o
     setImporting(false);
     setResult(null);
     setFileName('');
+    if (fileRef.current) fileRef.current.value = '';
   };
 
   const handleClose = () => {
@@ -48,47 +49,67 @@ export default function ExcelImport({ isOpen, onClose, groups, organizationId, o
     setFileName(file.name);
     const reader = new FileReader();
     reader.onload = (e) => {
-      const wb = XLSX.read(e.target.result, { type: 'binary' });
-      const ws = wb.Sheets[wb.SheetNames[0]];
-      // 1-usul: Standard parser
-      const json = XLSX.utils.sheet_to_json(ws, { defval: '' });
-      let normalized = json.map(row => {
-        const obj = {};
-        for (const [k, v] of Object.entries(row)) {
-          const cleanKey = k.toLowerCase().trim().replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, '');
-          obj[cleanKey] = String(v).trim();
-        }
-        return obj;
-      }).filter(row => row.full_name); // bo'sh ismlarni o'chir
-
-      // 2-usul: Smart Parser (Agar shablon bo'lmasa, shunchaki ismlar ro'yxati bo'lsa)
-      if (normalized.length === 0) {
-        const rows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: null });
-        const smartResult = [];
-        
-        for (let i = 0; i < rows.length; i++) {
-          const row = rows[i];
-          if (!Array.isArray(row) || row.length === 0) continue;
-          
-          // Agar birinchi ustun matn bo'lsa va ismga o'xshasa (kamida 3 ta harf)
-          const firstCol = String(row[0] || '').trim();
-          if (firstCol.length > 3 && isNaN(Number(firstCol))) {
-            smartResult.push({
-              full_name: firstCol,
-              phone: String(row[1] || '').trim(),
-            });
+      try {
+        const wb = XLSX.read(e.target.result, { type: 'binary' });
+        const ws = wb.Sheets[wb.SheetNames[0]];
+        // 1-usul: Standard parser
+        const json = XLSX.utils.sheet_to_json(ws, { defval: '' });
+        let normalized = json.map(row => {
+          const obj = {};
+          for (const [k, v] of Object.entries(row)) {
+            const cleanKey = k.toLowerCase().trim().replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, '');
+            obj[cleanKey] = String(v).trim();
           }
+          return obj;
+        }).filter(row => row.full_name); // bo'sh ismlarni o'chir
+
+        // 2-usul: Smart Parser (Agar shablon bo'lmasa, shunchaki ismlar ro'yxati bo'lsa)
+        if (normalized.length === 0) {
+          const rows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: false, defval: null });
+          const smartResult = [];
+          const HEADER_IGNORE = [
+            'full_name', 'fullname', 'f.i.sh', 'f.i.o', 'fish', 'fio',
+            'ism', 'ism familiya', 'tinglovchi', 'talaba', "o'quvchi", 'oquvchi',
+            'name', 'student', '№', '#'
+          ];
+          
+          for (let i = 0; i < rows.length; i++) {
+            const row = rows[i];
+            if (!Array.isArray(row) || row.length === 0) continue;
+            
+            // Agar birinchi ustun matn bo'lsa va ismga o'xshasa (kamida 4 ta belgi)
+            const firstCol = String(row[0] || '').trim();
+            const lowerFirst = firstCol.toLowerCase();
+            if (i === 0 && HEADER_IGNORE.some(h => lowerFirst === h || lowerFirst.startsWith(`${h} `) || lowerFirst.startsWith(`${h}(`))) {
+              continue;
+            }
+            if (firstCol.length > 3 && isNaN(Number(firstCol))) {
+              smartResult.push({
+                full_name: firstCol,
+                phone: String(row[1] || '').trim(),
+              });
+            }
+          }
+          normalized = smartResult;
         }
-        normalized = smartResult;
-      }
 
-      if (normalized.length === 0) {
-        alert('Fayl ichidan bironta ham o\'quvchi ismi topilmadi.\nIltimos, shablonni ko\'chirib olib, ustunlarni to\'g\'rilab ko\'ring.');
-        return;
-      }
+        if (normalized.length === 0) {
+          alert('Fayl ichidan bironta ham o\'quvchi ismi topilmadi.\nIltimos, shablonni ko\'chirib olib, ustunlarni to\'g\'rilab ko\'ring.');
+          reset();
+          return;
+        }
 
-      setParsedData(normalized);
-      setStep(2);
+        setParsedData(normalized);
+        setStep(2);
+      } catch (err) {
+        console.error(err);
+        alert("Faylni o'qishda xatolik: " + err.message);
+        reset();
+      }
+    };
+    reader.onerror = () => {
+      alert("Faylni o'qib bo'lmadi.");
+      reset();
     };
     reader.readAsBinaryString(file);
   }, []);
@@ -121,7 +142,17 @@ export default function ExcelImport({ isOpen, onClose, groups, organizationId, o
         }),
       });
 
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setResult({
+          error: data.error || `Server xatosi (${res.status})`,
+          success: [],
+          failed: [],
+        });
+        setStep(3);
+        return;
+      }
+
       setResult(data);
       setStep(3);
       if (data.success?.length > 0) onSuccess?.();
@@ -140,7 +171,7 @@ export default function ExcelImport({ isOpen, onClose, groups, organizationId, o
     ]);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'O\'quvchilar');
-    XLSX.writeFile(wb, 'davomad_oquvchilar_shablon.xlsx');
+    XLSX.writeFile(wb, 'davomat_oquvchilar_shablon.xlsx');
   };
 
   if (!isOpen) return null;
@@ -154,7 +185,7 @@ export default function ExcelImport({ isOpen, onClose, groups, organizationId, o
             <FileSpreadsheet size={22} className={styles.titleIcon} />
             <h2>Excel orqali Tinglovchilar Import</h2>
           </div>
-          <button className={styles.closeBtn} onClick={handleClose}><X size={18} /></button>
+          <button type="button" className={styles.closeBtn} onClick={handleClose}><X size={18} /></button>
         </div>
 
         {/* Steps */}
@@ -171,7 +202,7 @@ export default function ExcelImport({ isOpen, onClose, groups, organizationId, o
           {/* STEP 1 — Upload */}
           {step === 1 && (
             <div className={styles.uploadSection}>
-              <button className={styles.templateBtn} onClick={downloadTemplate}>
+              <button type="button" className={styles.templateBtn} onClick={downloadTemplate}>
                 <Download size={16} /> Shablon (.xlsx) yuklab olish
               </button>
 
@@ -211,7 +242,7 @@ export default function ExcelImport({ isOpen, onClose, groups, organizationId, o
               <div className={styles.previewMeta}>
                 <span className={styles.fileChip}><FileSpreadsheet size={14} />{fileName}</span>
                 <span className={styles.countChip}>{parsedData.length} ta tinglovchi topildi</span>
-                <button className={styles.changeFile} onClick={() => { reset(); }}>Faylni almashtirish</button>
+                <button type="button" className={styles.changeFile} onClick={reset}>Faylni almashtirish</button>
               </div>
 
               <div className={styles.groupSelect}>
@@ -257,6 +288,7 @@ export default function ExcelImport({ isOpen, onClose, groups, organizationId, o
               </div>
 
               <button
+                type="button"
                 className="btn btn-primary"
                 style={{ width: '100%', marginTop: 16 }}
                 onClick={handleImport}
@@ -274,14 +306,23 @@ export default function ExcelImport({ isOpen, onClose, groups, organizationId, o
           {step === 3 && result && (
             <div className={styles.resultSection}>
               <div className={styles.resultSummary}>
-                <div className={styles.resultCard} data-type="success">
-                  <CheckCircle size={32} />
-                  <span>{result.success?.length || 0} ta muvaffaqiyatli</span>
-                </div>
-                <div className={styles.resultCard} data-type="failed">
-                  <AlertCircle size={32} />
-                  <span>{result.failed?.length || 0} ta xatolik</span>
-                </div>
+                {result.error ? (
+                  <div className={styles.resultCard} data-type="failed" style={{ flex: '1 1 100%' }}>
+                    <AlertCircle size={32} />
+                    <span style={{ color: 'var(--error)' }}>{result.error}</span>
+                  </div>
+                ) : (
+                  <>
+                    <div className={styles.resultCard} data-type="success">
+                      <CheckCircle size={32} />
+                      <span>{result.success?.length || 0} ta muvaffaqiyatli</span>
+                    </div>
+                    <div className={styles.resultCard} data-type="failed">
+                      <AlertCircle size={32} />
+                      <span>{result.failed?.length || 0} ta xatolik</span>
+                    </div>
+                  </>
+                )}
               </div>
 
               {result.failed?.length > 0 && (
@@ -297,8 +338,8 @@ export default function ExcelImport({ isOpen, onClose, groups, organizationId, o
               )}
 
               <div className={styles.resultActions}>
-                <button className="btn btn-secondary" onClick={reset}>Yana import qilish</button>
-                <button className="btn btn-primary" onClick={handleClose}>Yopish</button>
+                <button type="button" className="btn btn-secondary" onClick={reset}>Yana import qilish</button>
+                <button type="button" className="btn btn-primary" onClick={handleClose}>Yopish</button>
               </div>
             </div>
           )}

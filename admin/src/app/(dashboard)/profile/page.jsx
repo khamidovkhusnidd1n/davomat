@@ -1,63 +1,36 @@
 'use client';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '@/lib/supabase';
 import { useUserRole } from '@/lib/useUserRole';
+import { ROLE_LABELS } from '@/lib/roles';
 import { User, Phone, Mail, Shield, Key, CheckCircle, AlertCircle, Loader } from 'lucide-react';
 import styles from './page.module.css';
-
-const ROLE_LABELS = {
-  sysadmin: 'System Administrator (SYSADMIN)',
-  admin: 'Administrator (Admin)',
-  director: 'Director (Direktor)',
-  academic: 'Academic Affairs Admin (O\'quv Admini)',
-  teacher: 'Teacher (O\'qituvchi)',
-  student: 'Student (Tinglovchi)'
-};
 
 export default function ProfilePage() {
   const { role, loading: roleLoading, user } = useUserRole();
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(true);
-  
+
   const [detailsData, setDetailsData] = useState({ full_name: '', phone: '' });
   const [passwordData, setPasswordData] = useState({ newPassword: '', confirmPassword: '' });
-  
+
   const [updatingDetails, setUpdatingDetails] = useState(false);
   const [updatingPassword, setUpdatingPassword] = useState(false);
-  
+
   const [success, setSuccess] = useState('');
   const [error, setError] = useState('');
 
-  useEffect(() => {
-    if (user) {
-      if (user.id === 'demo') {
-        setProfile({
-          full_name: 'Demo Admin',
-          phone: '+998 99 123 45 67',
-          email: 'demo@app.local',
-          created_at: new Date().toISOString()
-        });
-        setDetailsData({
-          full_name: 'Demo Admin',
-          phone: '+998 99 123 45 67'
-        });
-        setLoading(false);
-      } else {
-        fetchProfile();
-      }
-    }
-  }, [user]);
-
-  async function fetchProfile() {
+  const fetchProfile = useCallback(async () => {
+    if (!user?.id) return;
     try {
       setLoading(true);
-      const { data, error } = await supabase
+      const { data, error: fetchErr } = await supabase
         .from('users')
         .select('*')
         .eq('id', user.id)
         .single();
-      
-      if (error) throw error;
+
+      if (fetchErr) throw fetchErr;
       setProfile(data);
       setDetailsData({
         full_name: data.full_name || '',
@@ -65,38 +38,56 @@ export default function ProfilePage() {
       });
     } catch (e) {
       console.error(e);
-      setError('Profil ma\'lumotlarini yuklashda xatolik yuz berdi');
+      setError("Profil ma'lumotlarini yuklashda xatolik yuz berdi");
     } finally {
       setLoading(false);
     }
-  }
+  }, [user]);
+
+  useEffect(() => {
+    if (roleLoading) return;
+    if (!user) {
+      setLoading(false);
+      return;
+    }
+    fetchProfile();
+  }, [user, roleLoading, fetchProfile]);
 
   const handleUpdateDetails = async (e) => {
     e.preventDefault();
-    if (user.id === 'demo') {
-      setError('');
-      setSuccess('Tafsilotlar muvaffaqiyatli yangilandi (Demo)');
-      setTimeout(() => setSuccess(''), 3000);
-      return;
-    }
-
     try {
       setUpdatingDetails(true);
       setError('');
       setSuccess('');
-      
-      const { error: updateError } = await supabase
-        .from('users')
-        .update({
+
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) {
+        throw new Error('Autentifikatsiya sessiyasi topilmadi');
+      }
+
+      const res = await fetch('/api/profile', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${session.access_token}`
+        },
+        body: JSON.stringify({
           full_name: detailsData.full_name,
           phone: detailsData.phone
         })
-        .eq('id', user.id);
+      });
 
-      if (updateError) throw updateError;
-      
-      setSuccess('Profil ma\'lumotlari muvaffaqiyatli yangilandi!');
-      setProfile(prev => ({ ...prev, ...detailsData }));
+      const result = await res.json();
+      if (!res.ok) {
+        throw new Error(result.error || "Ma'lumotlarni yangilashda xatolik yuz berdi");
+      }
+
+      setSuccess("Profil ma'lumotlari muvaffaqiyatli yangilandi!");
+      setProfile(prev => ({
+        ...(prev || {}),
+        full_name: result.profile.full_name,
+        phone: result.profile.phone
+      }));
       setTimeout(() => setSuccess(''), 4000);
     } catch (err) {
       setError(err.message);
@@ -112,15 +103,7 @@ export default function ProfilePage() {
       return;
     }
     if (passwordData.newPassword.length < 6) {
-      setError('Parol kamida 6 ta belgidan iborat bo\'lishi kerak');
-      return;
-    }
-
-    if (user.id === 'demo') {
-      setError('');
-      setSuccess('Parol muvaffaqiyatli o\'zgartirildi (Demo)');
-      setPasswordData({ newPassword: '', confirmPassword: '' });
-      setTimeout(() => setSuccess(''), 3000);
+      setError("Parol kamida 6 ta belgidan iborat bo'lishi kerak");
       return;
     }
 
@@ -155,6 +138,9 @@ export default function ProfilePage() {
   }
 
   const avatarLetter = profile?.full_name?.charAt(0).toUpperCase() || 'U';
+  const createdDateStr = profile?.created_at
+    ? new Date(profile.created_at).toLocaleDateString('uz-UZ')
+    : '-';
 
   return (
     <div className={styles.container}>
@@ -178,12 +164,12 @@ export default function ProfilePage() {
             <div className={styles.avatarWrapper}>
               <div className={styles.avatarBig}>{avatarLetter}</div>
             </div>
-            <h2 className={styles.userName}>{profile?.full_name}</h2>
+            <h2 className={styles.userName}>{profile?.full_name || 'Foydalanuvchi'}</h2>
             <div className={styles.roleBadge}>
               <Shield size={14} />
-              <span>{ROLE_LABELS[role] || role}</span>
+              <span>{ROLE_LABELS[role] || role || '-'}</span>
             </div>
-            
+
             <div className={styles.userInfoList}>
               <div className={styles.infoItem}>
                 <Mail size={16} />
@@ -197,7 +183,7 @@ export default function ProfilePage() {
 
             <div className={styles.metaInfo}>
               <span>Tizimda ro'yxatdan o'tgan:</span>
-              <strong>{new Date(profile?.created_at).toLocaleDateString('uz-UZ')}</strong>
+              <strong>{createdDateStr}</strong>
             </div>
           </div>
         </div>
@@ -213,9 +199,9 @@ export default function ProfilePage() {
             <form onSubmit={handleUpdateDetails} className={styles.form}>
               <div className="form-group">
                 <label>F.I.Sh *</label>
-                <input 
-                  type="text" 
-                  className="input" 
+                <input
+                  type="text"
+                  className="input"
                   value={detailsData.full_name}
                   onChange={e => setDetailsData({ ...detailsData, full_name: e.target.value })}
                   required
@@ -223,9 +209,9 @@ export default function ProfilePage() {
               </div>
               <div className="form-group">
                 <label>Telefon raqami</label>
-                <input 
-                  type="text" 
-                  className="input" 
+                <input
+                  type="text"
+                  className="input"
                   value={detailsData.phone}
                   onChange={e => setDetailsData({ ...detailsData, phone: e.target.value })}
                   placeholder="+998 90 123 45 67"
@@ -246,9 +232,9 @@ export default function ProfilePage() {
             <form onSubmit={handleUpdatePassword} className={styles.form}>
               <div className="form-group">
                 <label>Yangi parol *</label>
-                <input 
-                  type="password" 
-                  className="input" 
+                <input
+                  type="password"
+                  className="input"
                   value={passwordData.newPassword}
                   onChange={e => setPasswordData({ ...passwordData, newPassword: e.target.value })}
                   placeholder="Kamida 6 ta belgi"
@@ -257,9 +243,9 @@ export default function ProfilePage() {
               </div>
               <div className="form-group">
                 <label>Yangi parolni tasdiqlash *</label>
-                <input 
-                  type="password" 
-                  className="input" 
+                <input
+                  type="password"
+                  className="input"
                   value={passwordData.confirmPassword}
                   onChange={e => setPasswordData({ ...passwordData, confirmPassword: e.target.value })}
                   placeholder="Yangi parolni qayta yozing"

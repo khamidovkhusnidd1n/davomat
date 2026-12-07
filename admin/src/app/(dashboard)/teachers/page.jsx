@@ -7,6 +7,13 @@ import TeacherImportModal from './TeacherImportModal';
 import TeacherModal from './TeacherModal';
 import ExcelHistoricalImport from '@/components/ExcelHistoricalImport/ExcelHistoricalImport';
 import TeacherAnalyticsModal from './TeacherAnalyticsModal';
+import {
+  calculateAcademicHours,
+  isLessonDeducted,
+  isLessonInAcademicYear,
+  DEFAULT_TEACHER_MAX_HOURS,
+} from '@/lib/academicHours';
+import { fetchAllRows } from '@/lib/supabasePagination';
 import styles from './page.module.css';
 
 export default function TeachersPage() {
@@ -63,70 +70,61 @@ export default function TeachersPage() {
 
       if (error) throw error;
 
-      // For each teacher, calculate completed hours from future lessons (starting from tomorrow)
-      const todayStr = new Date(new Date().getTime() + 5 * 60 * 60 * 1000).toISOString().split('T')[0];
-      const teachersWithStats = await Promise.all((data || []).map(async (t) => {
-        const { data: lesData } = await supabase
+      // Fetch all lessons once (paginated) to eliminate N+1 queries
+      const allLessons = await fetchAllRows(() =>
+        supabase
           .from('lessons')
-          .select('lesson_date, start_time, end_time, subject_id, lesson_type')
-          .eq('teacher_id', t.id);
-        
+          .select('teacher_id, lesson_date, start_time, end_time, subject_id, lesson_type')
+          .not('teacher_id', 'is', null)
+      );
+
+      const lessonsByTeacher = new Map();
+      for (const l of allLessons) {
+        if (!lessonsByTeacher.has(l.teacher_id)) {
+          lessonsByTeacher.set(l.teacher_id, []);
+        }
+        lessonsByTeacher.get(l.teacher_id).push(l);
+      }
+
+      const teachersWithStats = (data || []).map((t) => {
+        const lesData = lessonsByTeacher.get(t.id) || [];
+
         // Filter teacher_subjects by academic year
         const rawSubjectsThisYear = t.teacher_subjects?.filter(ts => ts.academic_year === academicYear) || [];
 
-        // Soat faqat dars boshlanganidan 1 soat o'tgach ayriladi
-        const now = new Date(new Date().getTime() + 5 * 60 * 60 * 1000); // UZ time
-        const pastLessons = (lesData || []).filter(l => {
-          const start = l.start_time || '09:00';
-          const lessonStart = new Date(`${l.lesson_date}T${start.substring(0, 5)}:00+05:00`);
-          lessonStart.setHours(lessonStart.getHours() + 1); // +1 soat
-          return lessonStart < now;
-        });
-        
+        // Soat faqat dars boshlanganidan 1 soat o'tgach va joriy o'quv yili doirasida ayriladi
+        const pastLessons = lesData.filter(
+          l => isLessonDeducted(l.lesson_date, l.start_time) && isLessonInAcademicYear(l.lesson_date, academicYear)
+        );
+
         const subjectsThisYear = rawSubjectsThisYear.map(ts => {
           const subPastLessons = pastLessons.filter(l => l.subject_id === ts.subjects?.id);
-          
-          // Calculate dynamic theory hours
+
           const dynamicTheory = subPastLessons
             .filter(l => l.lesson_type === 'theory')
-            .reduce((sum, l) => {
-              const start = l.start_time || '09:00';
-              const end = l.end_time || '13:00';
-              const [startH, startM] = start.substring(0, 5).split(':').map(Number);
-              const [endH, endM] = end.substring(0, 5).split(':').map(Number);
-              const totalMinutes = (endH * 60 + endM) - (startH * 60 + startM);
-              let lessonHours = Math.round(totalMinutes / 40);
-              if (lessonHours === 0 && totalMinutes > 0) lessonHours = 1;
-              return sum + (totalMinutes > 0 ? lessonHours : 2);
-            }, 0);
+            .reduce((sum, l) => sum + calculateAcademicHours(l.start_time, l.end_time), 0);
 
-          // Calculate dynamic practice hours (amaliy + ko'chma dars)
           const dynamicPractice = subPastLessons
             .filter(l => l.lesson_type === 'practice' || l.lesson_type === 'field')
-            .reduce((sum, l) => {
-              const start = l.start_time || '09:00';
-              const end = l.end_time || '13:00';
-              const [startH, startM] = start.substring(0, 5).split(':').map(Number);
-              const [endH, endM] = end.substring(0, 5).split(':').map(Number);
-              const totalMinutes = (endH * 60 + endM) - (startH * 60 + startM);
-              let lessonHours = Math.round(totalMinutes / 40);
-              if (lessonHours === 0 && totalMinutes > 0) lessonHours = 1;
-              return sum + (totalMinutes > 0 ? lessonHours : 2);
-            }, 0);
+            .reduce((sum, l) => sum + calculateAcademicHours(l.start_time, l.end_time), 0);
 
           const totalTheory = (ts.completed_theory_hours || 0) + dynamicTheory;
           const totalPractice = (ts.completed_practice_hours || 0) + dynamicPractice;
+          const hasSplitManual = (ts.completed_theory_hours || 0) + (ts.completed_practice_hours || 0) > 0;
+          const totalCompleted = hasSplitManual
+            ? totalTheory + totalPractice
+            : (ts.completed_hours || 0) + dynamicTheory + dynamicPractice;
 
           return {
             ...ts,
             total_theory_completed: totalTheory,
             total_practice_completed: totalPractice,
-            total_completed: totalTheory + totalPractice
+            total_completed: totalCompleted
           };
         });
 
         const completedHours = subjectsThisYear.reduce((sum, ts) => sum + ts.total_completed, 0);
-        const maxLimit = t.max_hours || 120;
+        const maxLimit = t.max_hours || DEFAULT_TEACHER_MAX_HOURS;
 
         return {
           ...t,
@@ -135,7 +133,7 @@ export default function TeachersPage() {
           total_allocated: maxLimit,
           remaining_hours: maxLimit - completedHours,
         };
-      }));
+      });
 
       setTeachers(teachersWithStats);
     } catch (err) {
@@ -361,42 +359,42 @@ export default function TeachersPage() {
                   </div>
                   <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
                     {canWrite && (
-                      <>
-                        <button
-                          className={styles.editBtn}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setSelectedTeacher(teacher);
-                            setShowAddModal(true);
-                          }}
-                          title="O'qituvchini tahrirlash"
-                        >
-                          <Edit size={16} />
-                        </button>
-                        <button
-                          className={styles.editBtn}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setAnalyticsTeacher(teacher);
-                            setShowAnalyticsModal(true);
-                          }}
-                          title="Tahlil (Guruhlar kesimida)"
-                          style={{ color: '#3b82f6', marginLeft: '4px' }}
-                        >
-                          <BarChart2 size={16} />
-                        </button>
-                        <button
-                          className={styles.editBtn}
-                          style={{ color: '#ef4444', marginLeft: '4px' }}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleDeleteTeacher(teacher.id);
-                          }}
-                          title="O'qituvchini o'chirish"
-                        >
-                          <Trash2 size={16} />
-                        </button>
-                      </>
+                      <button
+                        className={styles.editBtn}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedTeacher(teacher);
+                          setShowAddModal(true);
+                        }}
+                        title="O'qituvchini tahrirlash"
+                      >
+                        <Edit size={16} />
+                      </button>
+                    )}
+                    <button
+                      className={styles.editBtn}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setAnalyticsTeacher(teacher);
+                        setShowAnalyticsModal(true);
+                      }}
+                      title="Tahlil (Guruhlar kesimida)"
+                      style={{ color: '#3b82f6', marginLeft: '4px' }}
+                    >
+                      <BarChart2 size={16} />
+                    </button>
+                    {canWrite && (
+                      <button
+                        className={styles.editBtn}
+                        style={{ color: '#ef4444', marginLeft: '4px' }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDeleteTeacher(teacher.id);
+                        }}
+                        title="O'qituvchini o'chirish"
+                      >
+                        <Trash2 size={16} />
+                      </button>
                     )}
                     <button
                       className={styles.expandBtn}
@@ -411,14 +409,14 @@ export default function TeachersPage() {
                 <div className={styles.progressSection}>
                   <div className={styles.progressInfo}>
                     <span>{teacher.completed_hours} soat o'tildi</span>
-                    <span>Yillik Limit: {teacher.max_hours} soat</span>
+                    <span>Yillik Limit: {teacher.total_allocated} soat</span>
                   </div>
                   <div className={styles.progressBar}>
                     <div
                       className={styles.progressFill}
                       style={{
                         width: `${Math.min(100, pct)}%`,
-                        background: teacher.completed_hours > teacher.max_hours ? '#ef4444' : pct >= 90 ? '#ef4444' : pct >= 60 ? '#f59e0b' : '#22c55e'
+                        background: teacher.completed_hours > teacher.total_allocated ? '#ef4444' : pct >= 90 ? '#ef4444' : pct >= 60 ? '#f59e0b' : '#22c55e'
                       }}
                     />
                   </div>
@@ -482,12 +480,12 @@ export default function TeachersPage() {
                   <th>Jami (O'tilgan/Reja)</th>
                   <th>Qoldiq limit</th>
                   <th>Bajarilishi (%)</th>
-                  {canWrite && <th>Amal</th>}
+                  <th>Amal</th>
                 </tr>
               </thead>
               <tbody>
                 {filtered.map((teacher, idx) => {
-                  const targetHours = teacher.total_allocated > 0 ? teacher.total_allocated : (teacher.max_hours || 120);
+                  const targetHours = teacher.total_allocated > 0 ? teacher.total_allocated : (teacher.max_hours || DEFAULT_TEACHER_MAX_HOURS);
                   const pct = targetHours > 0
                     ? Math.min(100, Math.round((teacher.completed_hours / targetHours) * 100))
                     : 0;
@@ -514,7 +512,7 @@ export default function TeachersPage() {
                       <td style={{ maxWidth: '240px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                         {teacher.teacher_subjects.map(ts => ts.subjects?.name).filter(Boolean).join(', ') || '—'}
                       </td>
-                      <td style={{ fontWeight: '500' }}>{teacher.max_hours} soat</td>
+                      <td style={{ fontWeight: '500' }}>{teacher.total_allocated} soat</td>
                       <td style={{ fontWeight: '600' }}>
                         {teacher.teacher_subjects.reduce((sum, ts) => sum + (ts.total_theory_completed || 0), 0)} / {teacher.teacher_subjects.reduce((sum, ts) => sum + (ts.allocated_theory_hours || 0), 0)} soat
                       </td>
@@ -541,9 +539,9 @@ export default function TeachersPage() {
                           <span style={{ fontSize: '0.85rem', fontWeight: '600' }}>{pct}%</span>
                         </div>
                       </td>
-                      {canWrite && (
-                        <td>
-                          <div style={{ display: 'flex', gap: '4px' }}>
+                      <td>
+                        <div style={{ display: 'flex', gap: '4px' }}>
+                          {canWrite && (
                             <button
                               className={styles.actionBtn}
                               onClick={() => {
@@ -554,17 +552,19 @@ export default function TeachersPage() {
                             >
                               <Edit size={16} />
                             </button>
-                            <button
-                              className={styles.actionBtn}
-                              onClick={() => {
-                                setAnalyticsTeacher(teacher);
-                                setShowAnalyticsModal(true);
-                              }}
-                              title="Tahlil (Guruhlar kesimida)"
-                              style={{ color: '#3b82f6' }}
-                            >
-                              <BarChart2 size={16} />
-                            </button>
+                          )}
+                          <button
+                            className={styles.actionBtn}
+                            onClick={() => {
+                              setAnalyticsTeacher(teacher);
+                              setShowAnalyticsModal(true);
+                            }}
+                            title="Tahlil (Guruhlar kesimida)"
+                            style={{ color: '#3b82f6' }}
+                          >
+                            <BarChart2 size={16} />
+                          </button>
+                          {canWrite && (
                             <button
                               className={styles.actionBtn}
                               style={{ color: '#ef4444' }}
@@ -573,9 +573,9 @@ export default function TeachersPage() {
                             >
                               <Trash2 size={16} />
                             </button>
-                          </div>
-                        </td>
-                      )}
+                          )}
+                        </div>
+                      </td>
                     </tr>
                   );
                 })}
@@ -588,19 +588,15 @@ export default function TeachersPage() {
       <TeacherImportModal
         isOpen={showImport}
         onClose={() => setShowImport(false)}
-        onSuccess={() => {
-          setShowImport(false);
-          fetchData(true);
-        }}
+        academicYear={academicYear}
+        onSuccess={() => fetchData(true)}
       />
 
       <ExcelHistoricalImport
         isOpen={showHistoricalImport}
         onClose={() => setShowHistoricalImport(false)}
-        onSuccess={() => {
-          setShowHistoricalImport(false);
-          fetchData(true);
-        }}
+        academicYear={academicYear}
+        onSuccess={() => fetchData(true)}
       />
 
       <TeacherModal

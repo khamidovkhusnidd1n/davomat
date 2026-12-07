@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { User, Lock, Loader2 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
+import { ADMIN_PANEL_ROLES } from '@/lib/roles';
 import styles from './page.module.css';
 import ThemeToggle from '@/components/ThemeToggle';
 
@@ -18,44 +19,72 @@ export default function Login() {
     setLoading(true);
     setError(null);
 
-    const email = login.includes('@') ? login : `${login}@app.local`;
+    const cleanLogin = login.trim().toLowerCase();
+    const email = cleanLogin.includes('@') ? cleanLogin : `${cleanLogin}@app.local`;
 
     try {
-      const { data, error } = await supabase.auth.signInWithPassword({
+      const { data, error: signInError } = await supabase.auth.signInWithPassword({
         email,
         password,
       });
 
-      if (error) {
-        // Log failed attempt
+      if (signInError) {
         fetch('/api/soc/log', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             event_type: 'login_failed',
-            username: login,
-            severity: 'MEDIUM',
-            details: { message: error.message }
+            username: cleanLogin,
+            details: { message: signInError.message }
           })
-        }).catch(err => console.error("Log error", err));
-        
-        throw error;
-      }
-      
-      // Log success attempt
-      fetch('/api/soc/log', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          event_type: 'login_success',
-          username: login,
-          severity: 'INFO',
-          details: { message: 'Successful login' }
-        })
-      }).catch(err => console.error("Log error", err));
+        }).catch(err => console.error('Log error', err));
 
-      if (typeof window !== 'undefined') localStorage.removeItem('demo_login');
-      router.push('/dashboard');
+        throw signInError;
+      }
+
+      const { data: userData } = await supabase
+        .from('users')
+        .select('role')
+        .eq('id', data.user.id)
+        .single();
+
+      if (!userData || !ADMIN_PANEL_ROLES.includes(userData.role)) {
+        if (data.session?.access_token) {
+          await fetch('/api/soc/log', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${data.session.access_token}`
+            },
+            body: JSON.stringify({
+              event_type: 'suspicious_activity',
+              details: {
+                action: 'unauthorized_access',
+                message: `Admin panel login denied for role: ${userData?.role || 'unknown'}`
+              }
+            })
+          }).catch(err => console.error('Log error', err));
+        }
+        await supabase.auth.signOut();
+        setError("Sizda admin panelga kirish huquqi yo'q. Telegram botdan foydalaning.");
+        return;
+      }
+
+      if (data.session?.access_token) {
+        fetch('/api/soc/log', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${data.session.access_token}`
+          },
+          body: JSON.stringify({
+            event_type: 'login_success',
+            details: { message: 'Successful login' }
+          })
+        }).catch(err => console.error('Log error', err));
+      }
+
+      router.replace('/dashboard');
     } catch (err) {
       setError("Login yoki parol noto'g'ri");
     } finally {
@@ -69,7 +98,7 @@ export default function Login() {
         <div className={styles.blob1}></div>
         <div className={styles.blob2}></div>
       </div>
-      
+
       <div className={styles.themeToggle}>
         <ThemeToggle />
       </div>
@@ -80,7 +109,7 @@ export default function Login() {
             <div className={styles.logoIcon}>D</div>
             <h1 className={styles.logoText}>DAVOMAT</h1>
           </div>
-          
+
           <h2 className={styles.title}>Tizimga kirish</h2>
           <p className={styles.subtitle}>Admin paneliga kirish uchun ma'lumotlaringizni kiriting</p>
 
@@ -125,8 +154,8 @@ export default function Login() {
               </div>
             </div>
 
-            <button 
-              type="submit" 
+            <button
+              type="submit"
               className={`btn btn-primary ${styles.submitBtn}`}
               disabled={loading}
             >

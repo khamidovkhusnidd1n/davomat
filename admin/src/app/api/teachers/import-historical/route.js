@@ -1,54 +1,60 @@
 import { NextResponse } from 'next/server';
-import { supabase } from '@/lib/supabase';
+import { getSupabaseAdmin } from '@/lib/supabase-admin';
+import { checkAdminAuth } from '@/lib/auth_check';
+import { fetchAllRows } from '@/lib/supabasePagination';
 
 export async function POST(request) {
   try {
-    const { historicalData } = await request.json();
+    const auth = await checkAdminAuth(request, ['sysadmin', 'admin', 'academic']);
+    if (auth.error) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status });
+    }
 
-    if (!historicalData || !historicalData.length) {
+    const body = await request.json();
+    const { historicalData, academicYear = '2025-2026' } = body || {};
+
+    if (!Array.isArray(historicalData) || historicalData.length === 0) {
       return NextResponse.json({ message: "Fayl bo'sh", success: [], errors: [] }, { status: 400 });
     }
 
-    // Load necessary dictionaries
-    const { data: orgData } = await supabase.from('organizations').select('id').limit(1);
-    const orgId = orgData?.[0]?.id || 1;
+    if (historicalData.length > 500) {
+      return NextResponse.json(
+        { message: "Bir vaqtda ko'pi bilan 500 ta qator import qilish mumkin", success: [], errors: [] },
+        { status: 400 }
+      );
+    }
 
-    // We will just use the current active academic year for these or a default one
-    const { data: ayData } = await supabase.from('academic_years').select('id, name').eq('status', 'active').limit(1);
-    const ayId = ayData?.[0]?.id || 1;
+    const supabaseAdmin = getSupabaseAdmin();
+    const orgId = auth.organizationId;
 
-    const { data: teachers } = await supabase.from('teachers').select('id, full_name');
-    const { data: subjects } = await supabase.from('subjects').select('id, name');
-    const { data: groups } = await supabase.from('groups').select('id, name');
+    const [teachers, subjects] = await Promise.all([
+      fetchAllRows(() => {
+        let q = supabaseAdmin.from('teachers').select('id, full_name');
+        if (orgId && auth.role !== 'sysadmin') q = q.eq('organization_id', orgId);
+        return q;
+      }),
+      fetchAllRows(() => {
+        let q = supabaseAdmin.from('subjects').select('id, name');
+        if (orgId && auth.role !== 'sysadmin') q = q.eq('organization_id', orgId);
+        return q;
+      }),
+    ]);
 
     const success = [];
     const errors = [];
-    const newLessons = [];
 
     for (const row of historicalData) {
       const tName = String(row["O'qituvchi F.I.Sh"] || '').trim();
       const sName = String(row["Fan nomi"] || '').trim();
-      const gName = String(row["Guruh nomi"] || '').trim();
-      const theoryHours = parseInt(row["Nazariy soat"]) || 0;
-      const practiceHours = parseInt(row["Amaliy soat"]) || 0;
+      const rawTheory = parseInt(row["Nazariy soat"], 10);
+      const rawPractice = parseInt(row["Amaliy soat"], 10);
+      const theoryHours = Number.isFinite(rawTheory) ? rawTheory : 0;
+      const practiceHours = Number.isFinite(rawPractice) ? rawPractice : 0;
 
       if (!tName) continue;
 
-      const teacher = teachers.find(t => t.full_name.toLowerCase() === tName.toLowerCase());
-      if (!teacher) {
-        errors.push({ teacher: tName, reason: "O'qituvchi bazadan topilmadi" });
-        continue;
-      }
-
-      const subject = subjects.find(s => s.name.toLowerCase() === sName.toLowerCase());
-      if (!subject) {
-        errors.push({ teacher: tName, reason: `Fan topilmadi: ${sName}` });
-        continue;
-      }
-
-      const group = groups.find(g => g.name.toLowerCase() === gName.toLowerCase());
-      if (!group) {
-        errors.push({ teacher: tName, reason: `Guruh topilmadi: ${gName}` });
+      if (theoryHours < 0 || theoryHours > 1000 || practiceHours < 0 || practiceHours > 1000) {
+        errors.push({ teacher: tName, reason: "Soat qiymati 0 dan 1000 gacha bo'lishi kerak" });
         continue;
       }
 
@@ -57,70 +63,80 @@ export async function POST(request) {
         continue;
       }
 
-      // Helper to generate chunks
-      const generateChunks = (hours, type) => {
-        let remaining = hours;
-        while (remaining > 0) {
-          if (remaining >= 2) {
-            newLessons.push({
-              organization_id: orgId,
-              academic_year: ayId,
-              teacher_id: teacher.id,
-              subject_id: subject.id,
-              group_id: group.id,
-              lesson_type: type,
-              title: 'O\'tilgan eski soatlar',
-              lesson_date: '2024-01-01',
-              start_time: '09:00',
-              end_time: '10:30' // 90 min = 2 acad hours
-            });
-            remaining -= 2;
-          } else {
-            // 1 hour
-            newLessons.push({
-              organization_id: orgId,
-              academic_year: ayId,
-              teacher_id: teacher.id,
-              subject_id: subject.id,
-              group_id: group.id,
-              lesson_type: type,
-              title: 'O\'tilgan eski soatlar',
-              lesson_date: '2024-01-01',
-              start_time: '09:00',
-              end_time: '09:45' // 45 min = 1 acad hour
-            });
-            remaining -= 1;
-          }
+      const teacher = teachers.find(t => t.full_name.trim().toLowerCase() === tName.toLowerCase());
+      if (!teacher) {
+        errors.push({ teacher: tName, reason: "O'qituvchi bazadan topilmadi" });
+        continue;
+      }
+
+      const subject = subjects.find(s => s.name.trim().toLowerCase() === sName.toLowerCase());
+      if (!subject) {
+        errors.push({ teacher: tName, reason: `Fan topilmadi: ${sName}` });
+        continue;
+      }
+
+      const { data: existingTs, error: fetchTsErr } = await supabaseAdmin
+        .from('teacher_subjects')
+        .select('id, completed_theory_hours, completed_practice_hours, completed_hours')
+        .eq('teacher_id', teacher.id)
+        .eq('subject_id', subject.id)
+        .eq('academic_year', academicYear)
+        .maybeSingle();
+
+      if (fetchTsErr) {
+        errors.push({ teacher: tName, reason: fetchTsErr.message });
+        continue;
+      }
+
+      if (existingTs) {
+        const newTheory = (existingTs.completed_theory_hours || 0) + theoryHours;
+        const newPractice = (existingTs.completed_practice_hours || 0) + practiceHours;
+        const newTotal = newTheory + newPractice;
+
+        const { error: updErr } = await supabaseAdmin
+          .from('teacher_subjects')
+          .update({
+            completed_theory_hours: newTheory,
+            completed_practice_hours: newPractice,
+            completed_hours: newTotal,
+          })
+          .eq('id', existingTs.id);
+
+        if (updErr) {
+          errors.push({ teacher: tName, reason: updErr.message });
+          continue;
         }
-      };
+      } else {
+        const { error: insErr } = await supabaseAdmin
+          .from('teacher_subjects')
+          .insert({
+            teacher_id: teacher.id,
+            subject_id: subject.id,
+            academic_year: academicYear,
+            allocated_hours: 0,
+            allocated_theory_hours: 0,
+            allocated_practice_hours: 0,
+            completed_theory_hours: theoryHours,
+            completed_practice_hours: practiceHours,
+            completed_hours: theoryHours + practiceHours,
+          });
 
-      if (theoryHours > 0) generateChunks(theoryHours, 'theory');
-      if (practiceHours > 0) generateChunks(practiceHours, 'practice');
-
-      success.push({ teacher: tName });
-    }
-
-    if (newLessons.length > 0) {
-      // Chunk insert to avoid big payload
-      const chunkSize = 100;
-      for (let i = 0; i < newLessons.length; i += chunkSize) {
-        const chunk = newLessons.slice(i, i + chunkSize);
-        const { error } = await supabase.from('lessons').insert(chunk);
-        if (error) {
-          console.error("Insert error", error);
-          throw error;
+        if (insErr) {
+          errors.push({ teacher: tName, reason: insErr.message });
+          continue;
         }
       }
+
+      success.push({ teacher: tName, subject: subject.name });
     }
 
-    return NextResponse.json({ 
-      success, 
-      errors, 
-      message: `${success.length} ta yozuv bazaga kiritildi. Topilmagan: ${errors.length} ta` 
+    return NextResponse.json({
+      success,
+      errors,
+      message: `${success.length} ta yozuv bazaga kiritildi (${academicYear}). Xatolik: ${errors.length} ta`,
     });
-
   } catch (error) {
     console.error('Import error:', error);
-    return NextResponse.json({ message: "Xatolik yuz berdi" }, { status: 500 });
+    return NextResponse.json({ message: 'Xatolik yuz berdi' }, { status: 500 });
   }
 }

@@ -1,5 +1,5 @@
 export const TASHKENT_TZ = 'Asia/Tashkent';
-export const DEFAULT_TEACHER_MAX_HOURS = 120;
+export const DEFAULT_TEACHER_MAX_HOURS = 200;
 
 export function parseTimeToMinutes(timeStr) {
   if (!timeStr) return NaN;
@@ -18,29 +18,277 @@ export function timesOverlap(startA, endA, startB, endB) {
 }
 
 /**
- * Academic hours formula:
- * - Each 80-minute para = 2 academic hours (10-min break between paras)
- * - 80 min -> 2h, 170 min -> 4h, 260 min -> 6h
- * - Single short block (< 80 min): 40-45 min -> 1h
+ * Tanaffuslarni (10 va 30 daqiqa) inobatga olgan holda dars vaqtidan paralar sonini aniqlash:
+ * - <= 145 min  -> 1 para (masalan 80 min, 90 min, 120 min)
+ * - 146..245    -> 2 para (170 min [10m tanaffus] va 190 min [30m tanaffus])
+ * - 246..345    -> 3 para (260 min [10+10] va 280 min [10+30])
+ * - >= 346 min  -> 4+ para
  */
-export function calculateAcademicHours(startTime, endTime, fallbackHours = 2) {
-  if (!startTime || !endTime) return fallbackHours;
+export function inferParaCount(startTime, endTime, fallbackParas = 1) {
+  const startMin = parseTimeToMinutes(startTime);
+  const endMin = parseTimeToMinutes(endTime);
+  if (Number.isNaN(startMin) || Number.isNaN(endMin)) return fallbackParas;
 
-  const startStr = String(startTime).trim().substring(0, 5);
-  const endStr = String(endTime).trim().substring(0, 5);
-  const [sh, sm] = startStr.split(':').map(Number);
-  const [eh, em] = endStr.split(':').map(Number);
+  const totalMinutes = endMin - startMin;
+  if (totalMinutes <= 0) return 0;
 
-  if ([sh, sm, eh, em].some(Number.isNaN)) return fallbackHours;
+  if (totalMinutes <= 145) return 1;
+  if (totalMinutes <= 245) return 2;
+  if (totalMinutes <= 345) return 3;
+  return Math.max(4, Math.floor((totalMinutes + 20) / 95));
+}
 
-  const totalMinutes = (eh * 60 + em) - (sh * 60 + sm);
+/**
+ * Akademik soat formulasi:
+ * - 1 para = 80 daqiqa = 2 akademik soat
+ * - 2 para = 4 akademik soat
+ * - 3 para = 6 akademik soat
+ * - Agar paraCount aniq berilgan bo'lsa, faqat paraCount * 2 olinadi
+ */
+export function calculateAcademicHours(startTime, endTime, fallbackHours = 2, paraCount = null) {
+  const explicitParas = paraCount !== null && paraCount !== undefined ? Number(paraCount) : NaN;
+  if (Number.isInteger(explicitParas) && explicitParas >= 1) {
+    return explicitParas * 2;
+  }
+
+  const startMin = parseTimeToMinutes(startTime);
+  const endMin = parseTimeToMinutes(endTime);
+  if (Number.isNaN(startMin) || Number.isNaN(endMin)) return fallbackHours;
+
+  const totalMinutes = endMin - startMin;
   if (totalMinutes <= 0) return 0;
 
   if (totalMinutes < 80) {
     return Math.max(1, Math.round(totalMinutes / 45));
   }
 
-  return Math.floor((totalMinutes + 10) / 90) * 2;
+  const fallbackParas = Math.max(1, Math.round(fallbackHours / 2));
+  return inferParaCount(startTime, endTime, fallbackParas) * 2;
+}
+
+export function getLessonParaCount(lesson) {
+  const raw = lesson?.para_count;
+  if (raw !== null && raw !== undefined && raw !== '') {
+    const parsed = Number(raw);
+    if (Number.isInteger(parsed) && parsed >= 1) {
+      return parsed;
+    }
+  }
+  return inferParaCount(lesson?.start_time, lesson?.end_time, 1);
+}
+
+export function getLessonEffectiveParas(lesson) {
+  if (!lesson) return 0;
+  if (lesson.status === 'cancelled' || lesson.status === 'not_held') {
+    return 0;
+  }
+  const totalParas = getLessonParaCount(lesson);
+  if (totalParas <= 0) return 0;
+  const cancelledParas = Math.max(
+    0,
+    Math.min(totalParas, parseInt(lesson.cancelled_paras, 10) || 0)
+  );
+  return Math.max(0, totalParas - cancelledParas);
+}
+
+export function getLessonPlannedHours(lesson) {
+  return getLessonEffectiveParas(lesson) * 2;
+}
+
+function toHHMM(timeStr, defaultVal) {
+  if (!timeStr) return defaultVal;
+  const match = String(timeStr).trim().match(/^([01]?\d|2[0-3]):([0-5]\d)/);
+  if (!match) return defaultVal;
+  return `${match[1].padStart(2, '0')}:${match[2]}`;
+}
+
+/**
+ * Har bir paraning tugash vaqtini (epoch ms, Asia/Tashkent +05:00) qaytaradi.
+ * 10 va 30 daqiqalik tanaffuslarni avtomatik ajratadi.
+ */
+export function getParaEndTimesMs(lesson) {
+  if (!lesson?.lesson_date) return [];
+  const cleanDate = String(lesson.lesson_date).substring(0, 10);
+  const totalParas = getLessonParaCount(lesson);
+  if (totalParas <= 0) return [];
+
+  const startHHMM = toHHMM(lesson.start_time, '09:00');
+  const startEpochMs = Date.parse(`${cleanDate}T${startHHMM}:00+05:00`);
+  if (Number.isNaN(startEpochMs)) return [];
+
+  let endEpochMs = NaN;
+  const endHHMM = toHHMM(lesson.end_time, null);
+  if (endHHMM) {
+    endEpochMs = Date.parse(`${cleanDate}T${endHHMM}:00+05:00`);
+  }
+  if (Number.isNaN(endEpochMs)) {
+    const standardBreaks = (totalParas - 1) * 10 + (totalParas >= 3 ? 20 : 0);
+    endEpochMs = startEpochMs + (totalParas * 80 + standardBreaks) * 60000;
+  }
+
+  if (endEpochMs <= startEpochMs) return [];
+
+  if (totalParas === 1) {
+    return [endEpochMs];
+  }
+
+  const spanMin = Math.round((endEpochMs - startEpochMs) / 60000);
+  const extraMin = spanMin - totalParas * 80;
+  const endTimes = [];
+
+  if (extraMin < 0) {
+    for (let i = 0; i < totalParas; i++) {
+      if (i === totalParas - 1) {
+        endTimes.push(endEpochMs);
+      } else {
+        endTimes.push(startEpochMs + Math.round((spanMin * (i + 1)) / totalParas) * 60000);
+      }
+    }
+    return endTimes;
+  }
+
+  const breakCount = totalParas - 1;
+  const breaks = new Array(breakCount).fill(0);
+
+  if (totalParas === 3 && extraMin >= 35 && extraMin <= 45) {
+    // Standart 3 para jadval: 10 min kichik + 30 min katta tanaffus (09:00-13:40)
+    breaks[0] = 10;
+    breaks[1] = extraMin - 10;
+  } else if (totalParas >= 4 && extraMin >= breakCount * 10 + 20) {
+    breaks[1] = 30;
+    const remExtra = extraMin - 30;
+    const otherCount = breakCount - 1;
+    const base = Math.floor(remExtra / otherCount);
+    let rem = remExtra % otherCount;
+    for (let i = 0; i < breakCount; i++) {
+      if (i === 1) continue;
+      breaks[i] = base + (rem > 0 ? 1 : 0);
+      if (rem > 0) rem--;
+    }
+  } else {
+    const base = Math.floor(extraMin / breakCount);
+    let rem = extraMin % breakCount;
+    for (let i = 0; i < breakCount; i++) {
+      breaks[i] = base + (rem > 0 ? 1 : 0);
+      if (rem > 0) rem--;
+    }
+  }
+
+  let cumMin = 0;
+  for (let i = 0; i < totalParas; i++) {
+    cumMin += 80;
+    if (i === totalParas - 1) {
+      endTimes.push(endEpochMs);
+    } else {
+      endTimes.push(startEpochMs + cumMin * 60000);
+      cumMin += breaks[i];
+    }
+  }
+
+  return endTimes;
+}
+
+/**
+ * Variant C: har bir para yakunlangandan keyin 1 para sifatida hisobga olinadi.
+ * - Kelajakdagi darslar: 0
+ * - Bekor qilingan / O'tkazilmagan darslar: 0
+ * - Davomat olingan-olinmaganligi chegirishni to'xtatmaydi
+ */
+export function getCompletedParasForLesson(lesson, nowMs = Date.now()) {
+  if (!lesson?.lesson_date) return 0;
+  if (lesson.status === 'cancelled' || lesson.status === 'not_held') return 0;
+
+  const effectiveParas = getLessonEffectiveParas(lesson);
+  if (effectiveParas <= 0) return 0;
+
+  if (lesson.status === 'completed') {
+    return effectiveParas;
+  }
+
+  const endTimes = getParaEndTimesMs(lesson);
+  if (endTimes.length === 0) return 0;
+
+  const finishedCount = endTimes.filter((t) => nowMs >= t).length;
+  return Math.min(finishedCount, effectiveParas);
+}
+
+export function getLessonDeductedHours(lesson, nowMs = Date.now()) {
+  return getCompletedParasForLesson(lesson, nowMs) * 2;
+}
+
+/**
+ * 5 ta holatni jonli (Asia/Tashkent) va saqlangan status asosida qaytaradi:
+ * - cancelled    -> Bekor qilindi
+ * - not_held     -> O'tkazilmadi
+ * - completed    -> O'tkazildi
+ * - in_progress  -> Jarayonda
+ * - scheduled    -> Rejalashtirilgan
+ */
+export function getLessonDisplayStatus(lesson, nowMs = Date.now()) {
+  if (lesson?.status === 'cancelled') {
+    return {
+      code: 'cancelled',
+      label: 'Bekor qilindi',
+      color: '#dc2626',
+      bg: 'rgba(239, 68, 68, 0.12)',
+    };
+  }
+  if (lesson?.status === 'not_held') {
+    return {
+      code: 'not_held',
+      label: "O'tkazilmadi",
+      color: '#d97706',
+      bg: 'rgba(245, 158, 11, 0.14)',
+    };
+  }
+  if (lesson?.status === 'completed') {
+    return {
+      code: 'completed',
+      label: "O'tkazildi",
+      color: '#16a34a',
+      bg: 'rgba(34, 197, 94, 0.12)',
+    };
+  }
+
+  const cleanDate = lesson?.lesson_date ? String(lesson.lesson_date).substring(0, 10) : '';
+  if (!cleanDate) {
+    return {
+      code: 'scheduled',
+      label: 'Rejalashtirilgan',
+      color: '#64748b',
+      bg: 'rgba(100, 116, 139, 0.14)',
+    };
+  }
+
+  const startHHMM = toHHMM(lesson.start_time, '09:00');
+  const startEpochMs = Date.parse(`${cleanDate}T${startHHMM}:00+05:00`);
+  const endTimes = getParaEndTimesMs(lesson);
+  const endEpochMs = endTimes.length > 0
+    ? endTimes[endTimes.length - 1]
+    : Date.parse(`${cleanDate}T${toHHMM(lesson.end_time, '13:50')}:00+05:00`);
+
+  if (!Number.isNaN(endEpochMs) && nowMs >= endEpochMs) {
+    return {
+      code: 'completed',
+      label: "O'tkazildi",
+      color: '#16a34a',
+      bg: 'rgba(34, 197, 94, 0.12)',
+    };
+  }
+  if (!Number.isNaN(startEpochMs) && nowMs >= startEpochMs) {
+    return {
+      code: 'in_progress',
+      label: 'Jarayonda',
+      color: '#2563eb',
+      bg: 'rgba(59, 130, 246, 0.14)',
+    };
+  }
+  return {
+    code: 'scheduled',
+    label: 'Rejalashtirilgan',
+    color: '#64748b',
+    bg: 'rgba(100, 116, 139, 0.14)',
+  };
 }
 
 export function getTashkentTodayStr(date = new Date()) {
@@ -52,23 +300,10 @@ export function getTashkentTodayStr(date = new Date()) {
   }).format(date);
 }
 
-export function isLessonDeducted(lessonDate, startTime = '09:00', nowMs = Date.now()) {
-  if (!lessonDate) return false;
-  const cleanDate = String(lessonDate).substring(0, 10);
-  const rawTime = String(startTime || '09:00').trim();
-  const [rawH = '09', rawM = '00'] = rawTime.substring(0, 5).split(':');
-  const hhmm = `${rawH.padStart(2, '0')}:${rawM.padStart(2, '0')}`;
-  const startEpochMs = Date.parse(`${cleanDate}T${hhmm}:00+05:00`);
-  if (Number.isNaN(startEpochMs)) return false;
-  return nowMs >= startEpochMs + 60 * 60 * 1000;
-}
-
 export function isLessonFinished(lessonDate, endTime = '13:50', nowMs = Date.now()) {
   if (!lessonDate) return false;
   const cleanDate = String(lessonDate).substring(0, 10);
-  const rawTime = String(endTime || '13:50').trim();
-  const [rawH = '13', rawM = '50'] = rawTime.substring(0, 5).split(':');
-  const hhmm = `${rawH.padStart(2, '0')}:${rawM.padStart(2, '0')}`;
+  const hhmm = toHHMM(endTime, '13:50');
   const endEpochMs = Date.parse(`${cleanDate}T${hhmm}:00+05:00`);
   if (Number.isNaN(endEpochMs)) return false;
   return nowMs > endEpochMs;
@@ -111,6 +346,23 @@ export function getAcademicYearRange(academicYear) {
     start: `${match[1]}-09-01`,
     end: `${match[2]}-08-31`,
   };
+}
+
+export function getAcademicYearForDate(dateStr) {
+  const match = String(dateStr || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) return getCurrentAcademicYear();
+  const year = parseInt(match[1], 10);
+  const month = parseInt(match[2], 10);
+  return month >= 9 ? `${year}-${year + 1}` : `${year - 1}-${year}`;
+}
+
+export function getCurrentAcademicYear(date = new Date()) {
+  const todayStr = getTashkentTodayStr(date);
+  const match = todayStr.match(/^(\d{4})-(\d{2})-/);
+  if (!match) return '2025-2026';
+  const year = parseInt(match[1], 10);
+  const month = parseInt(match[2], 10);
+  return month >= 9 ? `${year}-${year + 1}` : `${year - 1}-${year}`;
 }
 
 export function isLessonInAcademicYear(lessonDate, academicYear) {

@@ -80,21 +80,41 @@ async function fetchAllRows(buildQuery, pageSize = 1000) {
   return allRows;
 }
 
-function calculateAcademicHours(startTime, endTime, fallbackHours = 6) {
-  if (!startTime || !endTime) return fallbackHours;
-  const [sh, sm] = String(startTime).trim().substring(0, 5).split(':').map(Number);
-  const [eh, em] = String(endTime).trim().substring(0, 5).split(':').map(Number);
+function calculateAcademicHours(startTime, endTime, fallbackHours = 6, paraCount = null, cancelledParas = 0) {
+  let totalParas = null;
+  const explicitParas = paraCount !== null && paraCount !== undefined ? Number(paraCount) : NaN;
 
-  if ([sh, sm, eh, em].some(Number.isNaN)) return fallbackHours;
+  if (Number.isInteger(explicitParas) && explicitParas >= 1) {
+    totalParas = explicitParas;
+  } else if (startTime && endTime) {
+    const [sh, sm] = String(startTime).trim().substring(0, 5).split(':').map(Number);
+    const [eh, em] = String(endTime).trim().substring(0, 5).split(':').map(Number);
 
-  const totalMinutes = (eh * 60 + em) - (sh * 60 + sm);
-  if (totalMinutes <= 0) return 0;
+    if (![sh, sm, eh, em].some(Number.isNaN)) {
+      const totalMinutes = (eh * 60 + em) - (sh * 60 + sm);
+      if (totalMinutes <= 0) return 0;
 
-  if (totalMinutes < 80) {
-    return Math.max(1, Math.round(totalMinutes / 45));
+      if (totalMinutes < 80) {
+        return Math.max(1, Math.round(totalMinutes / 45));
+      }
+
+      if (totalMinutes <= 145) totalParas = 1;
+      else if (totalMinutes <= 245) totalParas = 2;
+      else if (totalMinutes <= 345) totalParas = 3;
+      else totalParas = Math.max(4, Math.floor((totalMinutes + 20) / 95));
+    }
   }
 
-  return Math.floor((totalMinutes + 10) / 90) * 2;
+  if (totalParas === null) {
+    totalParas = Math.max(1, Math.round(fallbackHours / 2));
+  }
+
+  const cancelled = Math.max(0, Math.min(totalParas, parseInt(cancelledParas, 10) || 0));
+  return Math.max(0, totalParas - cancelled) * 2;
+}
+
+function isLessonCancelledOrNotHeld(lesson) {
+  return lesson?.status === 'cancelled' || lesson?.status === 'not_held';
 }
 
 function getIsoDayOfWeek(dateStr) {
@@ -252,6 +272,7 @@ async function getOrCreateLessonForDate({
   teacherId = null,
   subjectId = null,
   lessonType = 'practice',
+  paraCount = null,
   createdBy = null,
 }) {
   const findExisting = async () => {
@@ -283,22 +304,36 @@ async function getOrCreateLessonForDate({
     return existing.id;
   }
 
-  const { data: inserted, error: insError } = await supabase
+  const inferredParas = paraCount != null
+    ? paraCount
+    : (startTime && endTime ? Math.max(1, Math.round(calculateAcademicHours(startTime, endTime, 2) / 2)) : null);
+
+  const insertPayload = {
+    group_id: groupId,
+    lesson_date: lessonDate,
+    title,
+    schedule_id: scheduleId,
+    start_time: startTime,
+    end_time: endTime,
+    teacher_id: teacherId,
+    subject_id: subjectId,
+    lesson_type: lessonType || 'practice',
+    created_by: createdBy,
+    ...(inferredParas ? { para_count: inferredParas } : {}),
+  };
+
+  let { data: inserted, error: insError } = await supabase
     .from('lessons')
-    .insert({
-      group_id: groupId,
-      lesson_date: lessonDate,
-      title,
-      schedule_id: scheduleId,
-      start_time: startTime,
-      end_time: endTime,
-      teacher_id: teacherId,
-      subject_id: subjectId,
-      lesson_type: lessonType || 'practice',
-      created_by: createdBy,
-    })
+    .insert(insertPayload)
     .select('id')
     .single();
+
+  if (insError && insError.code === '42703') {
+    const { para_count: _ignored, ...legacyPayload } = insertPayload;
+    const fb = await supabase.from('lessons').insert(legacyPayload).select('id').single();
+    inserted = fb.data;
+    insError = fb.error;
+  }
 
   if (insError) {
     if (insError.code === '23505') {
@@ -769,15 +804,29 @@ bot.hears('📅 Dars jadvali', async (ctx) => {
     const tomorrowStr = shiftDateStr(todayStr, 1);
     const currentHourStr = `${String(tz.hour).padStart(2, '0')}:${String(tz.minute).padStart(2, '0')}`;
 
-    const { data: lessonsData, error: lesErr } = await supabase
+    let { data: lessonsDataRaw, error: lesErr } = await supabase
       .from('lessons')
-      .select('title, lesson_date, start_time, end_time')
+      .select('title, lesson_date, start_time, end_time, status')
       .eq('group_id', student.group_id)
       .gte('lesson_date', todayStr)
       .order('lesson_date', { ascending: true })
       .order('start_time', { ascending: true })
-      .limit(7);
+      .limit(15);
+    if (lesErr && lesErr.code === '42703') {
+      const fb = await supabase
+        .from('lessons')
+        .select('title, lesson_date, start_time, end_time')
+        .eq('group_id', student.group_id)
+        .gte('lesson_date', todayStr)
+        .order('lesson_date', { ascending: true })
+        .order('start_time', { ascending: true })
+        .limit(7);
+      lessonsDataRaw = fb.data;
+      lesErr = fb.error;
+    }
     if (lesErr) throw lesErr;
+
+    const lessonsData = (lessonsDataRaw || []).filter((l) => !isLessonCancelledOrNotHeld(l)).slice(0, 7);
 
     if (!lessonsData || lessonsData.length === 0) {
       return ctx.reply('Sizning guruhingiz uchun hali dars jadvali kiritilmagan.');
@@ -837,14 +886,27 @@ bot.action('past_topics', async (ctx) => {
 
     const todayStr = getTashkentTime().dateStr;
 
-    const { data: pastLessons, error: pastErr } = await supabase
+    let { data: pastLessonsRaw, error: pastErr } = await supabase
       .from('lessons')
-      .select('title, lesson_date')
+      .select('title, lesson_date, status')
       .eq('group_id', student.group_id)
       .lt('lesson_date', todayStr)
       .order('lesson_date', { ascending: false })
-      .limit(5);
+      .limit(10);
+    if (pastErr && pastErr.code === '42703') {
+      const fb = await supabase
+        .from('lessons')
+        .select('title, lesson_date')
+        .eq('group_id', student.group_id)
+        .lt('lesson_date', todayStr)
+        .order('lesson_date', { ascending: false })
+        .limit(5);
+      pastLessonsRaw = fb.data;
+      pastErr = fb.error;
+    }
     if (pastErr) throw pastErr;
+
+    const pastLessons = (pastLessonsRaw || []).filter((l) => !isLessonCancelledOrNotHeld(l)).slice(0, 5);
 
     if (!pastLessons || pastLessons.length === 0) {
       return ctx.answerCbQuery("Hali o'tilgan darslar yo'q.", { show_alert: true });
@@ -934,12 +996,21 @@ cron.schedule('0 13 * * *', async () => {
   try {
     const todayStr = getTashkentTime().dateStr;
 
-    const { data: lessons, error: lErr } = await supabase
+    let { data: rawLessons, error: lErr } = await supabase
       .from('lessons')
-      .select('id, group_id, groups!inner(organization_id)')
+      .select('id, group_id, status, groups!inner(organization_id)')
       .eq('lesson_date', todayStr);
+    if (lErr && lErr.code === '42703') {
+      const fb = await supabase
+        .from('lessons')
+        .select('id, group_id, groups!inner(organization_id)')
+        .eq('lesson_date', todayStr);
+      rawLessons = fb.data;
+      lErr = fb.error;
+    }
     if (lErr) throw lErr;
-    if (!lessons || lessons.length === 0) return;
+    const lessons = (rawLessons || []).filter((les) => !isLessonCancelledOrNotHeld(les));
+    if (lessons.length === 0) return;
 
     const attendance = await fetchAllRows(() =>
       supabase
@@ -1071,12 +1142,21 @@ cron.schedule('30 18 * * *', async () => {
   try {
     const todayStr = getTashkentTime().dateStr;
 
-    const { data: todayLessons, error: lErr } = await supabase
+    let { data: rawTodayLessons, error: lErr } = await supabase
       .from('lessons')
-      .select('id')
+      .select('id, status')
       .eq('lesson_date', todayStr);
+    if (lErr && lErr.code === '42703') {
+      const fb = await supabase
+        .from('lessons')
+        .select('id')
+        .eq('lesson_date', todayStr);
+      rawTodayLessons = fb.data;
+      lErr = fb.error;
+    }
     if (lErr) throw lErr;
-    if (!todayLessons || todayLessons.length === 0) return;
+    const todayLessons = (rawTodayLessons || []).filter((l) => !isLessonCancelledOrNotHeld(l));
+    if (todayLessons.length === 0) return;
 
     const todayAbsences = await fetchAllRows(() =>
       supabase
@@ -1102,25 +1182,52 @@ cron.schedule('30 18 * * *', async () => {
           continue;
         }
 
-        const allAbs = await fetchAllRows(() =>
-          supabase
-            .from('attendance')
-            .select('id, status, late_hours, lessons!inner(lesson_date, start_time, end_time, group_id)')
-            .eq('student_id', stId)
-            .eq('lessons.group_id', stInfo.group_id)
-            .lte('lessons.lesson_date', todayStr)
-            .in('status', ['absent', 'unexcused', 'late'])
-            .order('id', { ascending: true })
-        );
+        const fetchAllAbsSafe = async () => {
+          try {
+            return await fetchAllRows(() =>
+              supabase
+                .from('attendance')
+                .select('id, status, late_hours, lessons!inner(lesson_date, start_time, end_time, group_id, status, para_count, cancelled_paras)')
+                .eq('student_id', stId)
+                .eq('lessons.group_id', stInfo.group_id)
+                .lte('lessons.lesson_date', todayStr)
+                .in('status', ['absent', 'unexcused', 'late'])
+                .order('id', { ascending: true })
+            );
+          } catch (absErr) {
+            if (absErr?.code === '42703') {
+              return await fetchAllRows(() =>
+                supabase
+                  .from('attendance')
+                  .select('id, status, late_hours, lessons!inner(lesson_date, start_time, end_time, group_id)')
+                  .eq('student_id', stId)
+                  .eq('lessons.group_id', stInfo.group_id)
+                  .lte('lessons.lesson_date', todayStr)
+                  .in('status', ['absent', 'unexcused', 'late'])
+                  .order('id', { ascending: true })
+              );
+            }
+            throw absErr;
+          }
+        };
+
+        const allAbs = await fetchAllAbsSafe();
 
         let totalHoursBeforeToday = 0;
         let totalHoursIncludingToday = 0;
 
         for (const record of allAbs) {
+          if (isLessonCancelledOrNotHeld(record.lessons)) continue;
           const isToday = record.lessons?.lesson_date === todayStr;
           let hours = 0;
           if (record.status === 'absent' || record.status === 'unexcused') {
-            hours = calculateAcademicHours(record.lessons?.start_time, record.lessons?.end_time, 6);
+            hours = calculateAcademicHours(
+              record.lessons?.start_time,
+              record.lessons?.end_time,
+              6,
+              record.lessons?.para_count ?? null,
+              record.lessons?.cancelled_paras ?? 0
+            );
           } else if (record.status === 'late') {
             hours = Math.max(0, Number(record.late_hours) || 0);
           }
@@ -1184,13 +1291,23 @@ cron.schedule('0 15 * * *', async () => {
   try {
     const tomorrowStr = shiftDateStr(getTashkentTime().dateStr, 1);
 
-    const { data: lessons, error: lErr } = await supabase
+    let { data: rawLessons, error: lErr } = await supabase
       .from('lessons')
-      .select('title, group_id, groups!inner(status)')
+      .select('title, group_id, status, groups!inner(status)')
       .eq('lesson_date', tomorrowStr)
       .neq('groups.status', 'archived');
+    if (lErr && lErr.code === '42703') {
+      const fb = await supabase
+        .from('lessons')
+        .select('title, group_id, groups!inner(status)')
+        .eq('lesson_date', tomorrowStr)
+        .neq('groups.status', 'archived');
+      rawLessons = fb.data;
+      lErr = fb.error;
+    }
     if (lErr) throw lErr;
-    if (!lessons || lessons.length === 0) return;
+    const lessons = (rawLessons || []).filter((l) => !isLessonCancelledOrNotHeld(l));
+    if (lessons.length === 0) return;
 
     for (const lesson of lessons) {
       const students = await fetchAllRows(() =>
@@ -1241,13 +1358,26 @@ bot.hears('📅 Mening darslarim', async (ctx) => {
 
     const groupIds = groups.map((g) => g.id);
 
-    const [{ data: todayLessonsData }, { data: schedulesData }] = await Promise.all([
-      supabase
+    const fetchTodayLessonsSafe = async () => {
+      const resExt = await supabase
         .from('lessons')
-        .select('id, group_id, title, schedule_id, start_time, end_time, teacher_id, subject_id, lesson_type, groups(name)')
+        .select('id, group_id, title, schedule_id, start_time, end_time, teacher_id, subject_id, lesson_type, status, para_count, cancelled_paras, groups(name)')
         .eq('lesson_date', todayStr)
         .in('group_id', groupIds)
-        .order('start_time', { ascending: true }),
+        .order('start_time', { ascending: true });
+      if (resExt.error && resExt.error.code === '42703') {
+        return await supabase
+          .from('lessons')
+          .select('id, group_id, title, schedule_id, start_time, end_time, teacher_id, subject_id, lesson_type, groups(name)')
+          .eq('lesson_date', todayStr)
+          .in('group_id', groupIds)
+          .order('start_time', { ascending: true });
+      }
+      return resExt;
+    };
+
+    const [{ data: todayLessonsData }, { data: schedulesData }] = await Promise.all([
+      fetchTodayLessonsSafe(),
       supabase
         .from('schedules')
         .select('*, groups(id, name, course_name)')
@@ -1262,6 +1392,11 @@ bot.hears('📅 Mening darslarim', async (ctx) => {
     const existingScheduleIds = new Set();
 
     for (const les of todayLessons) {
+      if (les.schedule_id) {
+        existingScheduleIds.add(les.schedule_id);
+      }
+      if (isLessonCancelledOrNotHeld(les)) continue;
+
       const timeSuffix = les.start_time && les.end_time
         ? ` (${String(les.start_time).slice(0, 5)}-${String(les.end_time).slice(0, 5)})`
         : '';
@@ -1272,9 +1407,6 @@ bot.hears('📅 Mening darslarim', async (ctx) => {
         title: les.title || `${les.groups?.name || 'Dars'}${timeSuffix}`,
         displayName: `🏫 ${les.groups?.name || 'Guruh'}: ${les.title || timeSuffix.trim() || 'Dars'}`,
       });
-      if (les.schedule_id) {
-        existingScheduleIds.add(les.schedule_id);
-      }
     }
 
     for (const sch of schedules) {
@@ -1282,6 +1414,7 @@ bot.hears('📅 Mening darslarim', async (ctx) => {
 
       let hasOverlap = false;
       for (const les of todayLessons) {
+        if (isLessonCancelledOrNotHeld(les)) continue;
         if (les.group_id === sch.group_id && les.start_time && les.end_time) {
           if (les.start_time < sch.end_time && sch.start_time < les.end_time) {
             hasOverlap = true;
@@ -1304,6 +1437,7 @@ bot.hears('📅 Mening darslarim', async (ctx) => {
         teacherId: sch.teacher_id || null,
         subjectId: sch.subject_id || null,
         lessonType: sch.lesson_type || 'practice',
+        paraCount: sch.para_count ?? null,
         title,
         displayName: `🏫 ${sch.groups?.name || 'Guruh'} (${startHm}-${endHm})`,
       });
@@ -1360,6 +1494,7 @@ bot.action(/start_lesson_opt:(\d+)/, async (ctx) => {
         teacherId: opt.teacherId,
         subjectId: opt.subjectId,
         lessonType: opt.lessonType || 'practice',
+        paraCount: opt.paraCount ?? null,
         createdBy: user.id,
       });
     }
@@ -1680,6 +1815,7 @@ bot.action(/wiz_start:(.+)/, async (ctx) => {
       teacherId: sch.teacher_id || null,
       subjectId: sch.subject_id || null,
       lessonType: sch.lesson_type || 'practice',
+      paraCount: sch.para_count ?? null,
       createdBy: user.id,
     });
 
@@ -1966,11 +2102,20 @@ cron.schedule('*/5 * * * *', async () => {
       .neq('groups.status', 'archived');
     if (sErr) throw sErr;
 
-    const { data: todayManualLessons, error: mErr } = await supabase
+    let { data: todayManualLessons, error: mErr } = await supabase
       .from('lessons')
-      .select('id, group_id, title, start_time, end_time, schedule_id, groups!inner(id, name, status, nazoratchi_id, users!groups_nazoratchi_id_fkey(telegram_id, full_name))')
+      .select('id, group_id, title, start_time, end_time, schedule_id, status, groups!inner(id, name, status, nazoratchi_id, users!groups_nazoratchi_id_fkey(telegram_id, full_name))')
       .eq('lesson_date', todayStr)
       .neq('groups.status', 'archived');
+    if (mErr && mErr.code === '42703') {
+      const fb = await supabase
+        .from('lessons')
+        .select('id, group_id, title, start_time, end_time, schedule_id, groups!inner(id, name, status, nazoratchi_id, users!groups_nazoratchi_id_fkey(telegram_id, full_name))')
+        .eq('lesson_date', todayStr)
+        .neq('groups.status', 'archived');
+      todayManualLessons = fb.data;
+      mErr = fb.error;
+    }
     if (mErr) throw mErr;
 
     const todayLessonList = todayManualLessons || [];
@@ -1983,6 +2128,7 @@ cron.schedule('*/5 * * * *', async () => {
         if (diff >= 10 && diff <= 14) {
           const matchingLesson = todayLessonList.find((l) => l.schedule_id === s.id);
           if (matchingLesson) {
+            if (isLessonCancelledOrNotHeld(matchingLesson)) continue;
             const { count: attCount } = await supabase
               .from('attendance')
               .select('id', { count: 'exact', head: true })
@@ -1992,6 +2138,7 @@ cron.schedule('*/5 * * * *', async () => {
             // Shu vaqtda qo'lda kiritilgan dars bo'lsa va davomati olingan bo'lsa, takrorlamaymiz
             const overlappingManual = todayLessonList.find(
               (l) =>
+                !isLessonCancelledOrNotHeld(l) &&
                 l.group_id === s.group_id &&
                 l.schedule_id === null &&
                 l.start_time &&
@@ -2023,6 +2170,7 @@ cron.schedule('*/5 * * * *', async () => {
 
     // 1b. Jadvalsiz qo'lda kiritilgan (schedule_id IS NULL) darslar uchun eslatma
     for (const les of todayLessonList) {
+      if (isLessonCancelledOrNotHeld(les)) continue;
       if (les.schedule_id !== null || !les.start_time) continue;
       const lesMinutes = timeToMinutes(les.start_time);
       const diff = curMinutes - lesMinutes;
@@ -2073,14 +2221,24 @@ cron.schedule('*/30 * * * *', async () => {
       if (!schedules) continue;
 
       for (const s of schedules) {
-        const { data: lesson } = await supabase
+        let { data: lesson, error: lesErr } = await supabase
           .from('lessons')
-          .select('id')
+          .select('id, status')
           .eq('lesson_date', d.dateStr)
           .eq('schedule_id', s.id)
           .maybeSingle();
+        if (lesErr && lesErr.code === '42703') {
+          const fb = await supabase
+            .from('lessons')
+            .select('id')
+            .eq('lesson_date', d.dateStr)
+            .eq('schedule_id', s.id)
+            .maybeSingle();
+          lesson = fb.data;
+        }
 
         if (lesson) {
+          if (isLessonCancelledOrNotHeld(lesson)) continue;
           const { count: attCount } = await supabase
             .from('attendance')
             .select('id', { count: 'exact', head: true })

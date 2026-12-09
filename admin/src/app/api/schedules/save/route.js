@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getSupabaseAdmin } from '@/lib/supabase-admin';
 import { checkAdminAuth } from '@/lib/auth_check';
+import { inferParaCount } from '@/lib/academicHours';
 
 const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)(:[0-5]\d)?$/;
 
@@ -53,6 +54,15 @@ export async function POST(req) {
       return NextResponse.json({ error: 'Boshqa tashkilot guruhiga ruxsat yo\'q' }, { status: 403 });
     }
 
+    let scheduleParaCount = Math.max(1, inferParaCount(startTime, endTime, 1));
+    if (schedule.para_count !== undefined && schedule.para_count !== null && schedule.para_count !== '') {
+      const parsedParas = parseInt(schedule.para_count, 10);
+      if (!Number.isInteger(parsedParas) || parsedParas < 1 || parsedParas > 12) {
+        return NextResponse.json({ error: "Paralar soni 1 dan 12 gacha bo'lishi kerak" }, { status: 400 });
+      }
+      scheduleParaCount = parsedParas;
+    }
+
     const whitelistedSchedule = {
       group_id: schedule.group_id,
       day_of_week: dayOfWeek,
@@ -60,6 +70,7 @@ export async function POST(req) {
       end_time: endTime,
       teacher_id: schedule.teacher_id || null,
       subject_id: schedule.subject_id || null,
+      para_count: scheduleParaCount,
       lesson_type: ['theory', 'practice', 'field'].includes(schedule.lesson_type)
         ? schedule.lesson_type
         : undefined,
@@ -72,10 +83,16 @@ export async function POST(req) {
     let savedScheduleId;
 
     if (action === 'insert') {
-      const { data, error } = await supabaseAdmin
+      let { data, error } = await supabaseAdmin
         .from('schedules')
         .insert(whitelistedSchedule)
         .select('id');
+      if (error && error.code === '42703') {
+        const { para_count: _ignored, ...legacySchedule } = whitelistedSchedule;
+        const fb = await supabaseAdmin.from('schedules').insert(legacySchedule).select('id');
+        data = fb.data;
+        error = fb.error;
+      }
       if (error) throw error;
       savedScheduleId = data[0]?.id;
     } else {
@@ -100,10 +117,15 @@ export async function POST(req) {
         return NextResponse.json({ error: 'Ruxsat yo\'q' }, { status: 403 });
       }
 
-      const { error } = await supabaseAdmin
+      let { error } = await supabaseAdmin
         .from('schedules')
         .update(whitelistedSchedule)
         .eq('id', schedule.id);
+      if (error && error.code === '42703') {
+        const { para_count: _ignored, ...legacySchedule } = whitelistedSchedule;
+        const fb = await supabaseAdmin.from('schedules').update(legacySchedule).eq('id', schedule.id);
+        error = fb.error;
+      }
       if (error) throw error;
       savedScheduleId = schedule.id;
     }
@@ -117,6 +139,7 @@ export async function POST(req) {
         end_time: l.end_time || whitelistedSchedule.end_time,
         teacher_id: l.teacher_id ?? whitelistedSchedule.teacher_id,
         subject_id: l.subject_id ?? whitelistedSchedule.subject_id,
+        para_count: l.para_count ?? scheduleParaCount,
         schedule_id: savedScheduleId,
       }));
 
@@ -130,9 +153,16 @@ export async function POST(req) {
       const toInsert = lessonsToInsert.filter((l) => !existingDates.has(l.lesson_date));
 
       if (toInsert.length > 0) {
-        const { error: lesErr } = await supabaseAdmin
+        let { error: lesErr } = await supabaseAdmin
           .from('lessons')
           .upsert(toInsert, { onConflict: 'group_id,lesson_date,schedule_id' });
+        if (lesErr && lesErr.code === '42703') {
+          const legacyToInsert = toInsert.map(({ para_count: _ignored, ...rest }) => rest);
+          const fb = await supabaseAdmin
+            .from('lessons')
+            .upsert(legacyToInsert, { onConflict: 'group_id,lesson_date,schedule_id' });
+          lesErr = fb.error;
+        }
         if (lesErr) throw lesErr;
       }
     }

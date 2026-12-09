@@ -29,7 +29,7 @@ export async function POST(request) {
 
     const [teachers, subjects] = await Promise.all([
       fetchAllRows(() => {
-        let q = supabaseAdmin.from('teachers').select('id, full_name');
+        let q = supabaseAdmin.from('teachers').select('id, full_name, organization_id');
         if (orgId && auth.role !== 'sysadmin') q = q.eq('organization_id', orgId);
         return q;
       }),
@@ -125,6 +125,25 @@ export async function POST(request) {
           errors.push({ teacher: tName, reason: insErr.message });
           continue;
         }
+      }
+
+      try {
+        const addedHours = theoryHours + practiceHours;
+        const txOrgId = teacher.organization_id || orgId;
+        if (addedHours > 0 && txOrgId) {
+          await supabaseAdmin.from('teacher_workload_transactions').insert({
+            organization_id: txOrgId,
+            teacher_id: teacher.id,
+            subject_id: subject.id,
+            academic_year: academicYear,
+            event_type: 'manual_base',
+            hours_delta: addedHours,
+            reason: `Tarixiy soatlar Excel importi (Nazariy: ${theoryHours}, Amaliy: ${practiceHours})`,
+            performed_by: auth.user.id,
+          });
+        }
+      } catch (txErr) {
+        console.warn('Historical import transaction log skipped:', txErr.message);
       }
 
       success.push({ teacher: tName, subject: subject.name });

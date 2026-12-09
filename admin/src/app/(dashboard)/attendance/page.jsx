@@ -2,7 +2,15 @@
 import { useState, useEffect, useCallback } from 'react';
 import { supabase } from '@/lib/supabase';
 import { Search, Plus, X } from 'lucide-react';
-import { getTashkentTodayStr, formatDateUz, TASHKENT_TZ } from '@/lib/academicHours';
+import {
+  DEFAULT_TEACHER_MAX_HOURS,
+  formatDateUz,
+  getLessonDisplayStatus,
+  getLessonParaCount,
+  getLessonPlannedHours,
+  getTashkentTodayStr,
+  TASHKENT_TZ,
+} from '@/lib/academicHours';
 import { fetchAllRows } from '@/lib/supabasePagination';
 import styles from './page.module.css';
 
@@ -32,6 +40,10 @@ export default function AttendancePage() {
   const [newAttData, setNewAttData] = useState({});
   const [loadedExistingCount, setLoadedExistingCount] = useState(0);
   const [isSaving, setIsSaving] = useState(false);
+  const [selectedTeacherWorkload, setSelectedTeacherWorkload] = useState(null);
+  const [loadingTeacherWorkload, setLoadingTeacherWorkload] = useState(false);
+  const [updatingLessonStatus, setUpdatingLessonStatus] = useState(false);
+  const [lessonRefreshTick, setLessonRefreshTick] = useState(0);
 
   const canWrite = ['sysadmin', 'admin', 'academic', 'nazoratchi'].includes(userRole);
 
@@ -105,7 +117,8 @@ export default function AttendancePage() {
         return;
       }
 
-      const buildQuery = () => {
+      const buildQuery = (withExtendedCols = true) => {
+        const extCols = withExtendedCols ? ', status, para_count, cancelled_paras, status_reason, teacher_id, teachers(id, full_name)' : '';
         let query = supabase
           .from('attendance')
           .select(`
@@ -114,7 +127,7 @@ export default function AttendancePage() {
             late_hours,
             created_at,
             students ( users ( full_name ) ),
-            lessons!inner ( id, lesson_date, title, start_time, end_time, group_id, groups ( id, name ) ),
+            lessons!inner ( id, lesson_date, title, start_time, end_time, group_id${extCols}, groups ( id, name ) ),
             users!attendance_marked_by_fkey ( full_name )
           `)
           .order('created_at', { ascending: false });
@@ -128,14 +141,26 @@ export default function AttendancePage() {
         return query;
       };
 
-      if (filterDate || matchedGroupId) {
-        const rows = await fetchAllRows(buildQuery);
-        setAttendances(rows);
-      } else {
-        const { data, error } = await buildQuery().limit(1000);
+      const runAttendanceFetch = async (withExtendedCols) => {
+        if (filterDate || matchedGroupId) {
+          return await fetchAllRows(() => buildQuery(withExtendedCols));
+        }
+        const { data, error } = await buildQuery(withExtendedCols).limit(1000);
         if (error) throw error;
-        setAttendances(data || []);
+        return data || [];
+      };
+
+      let rows;
+      try {
+        rows = await runAttendanceFetch(true);
+      } catch (aErr) {
+        if (aErr?.code === '42703') {
+          rows = await runAttendanceFetch(false);
+        } else {
+          throw aErr;
+        }
       }
+      setAttendances(rows);
     } catch (error) {
       console.error('Error fetching attendance:', error);
       setFetchError(error.message || 'Davomatni yuklashda xatolik yuz berdi');
@@ -198,6 +223,24 @@ export default function AttendancePage() {
       }
 
       try {
+        const fetchDayLessonsSafe = async () => {
+          const resExt = await supabase
+            .from('lessons')
+            .select('id, title, start_time, end_time, lesson_date, status, para_count, cancelled_paras, status_reason, teacher_id, teachers(id, full_name)')
+            .eq('group_id', newAttGroupId)
+            .eq('lesson_date', newAttDate)
+            .order('start_time', { ascending: true });
+          if (resExt.error && resExt.error.code === '42703') {
+            return await supabase
+              .from('lessons')
+              .select('id, title, start_time, end_time, lesson_date, teacher_id, teachers(id, full_name)')
+              .eq('group_id', newAttGroupId)
+              .eq('lesson_date', newAttDate)
+              .order('start_time', { ascending: true });
+          }
+          return resExt;
+        };
+
         const [stds, lessonsRes] = await Promise.all([
           fetchAllRows(() =>
             supabase
@@ -206,12 +249,7 @@ export default function AttendancePage() {
               .eq('group_id', newAttGroupId)
               .eq('status', 'active')
           ),
-          supabase
-            .from('lessons')
-            .select('id, title, start_time, end_time')
-            .eq('group_id', newAttGroupId)
-            .eq('lesson_date', newAttDate)
-            .order('start_time', { ascending: true }),
+          fetchDayLessonsSafe(),
         ]);
 
         if (lessonsRes.error) throw lessonsRes.error;
@@ -220,7 +258,9 @@ export default function AttendancePage() {
         const lesList = lessonsRes.data || [];
         setGroupStudents(stds);
         setDayLessons(lesList);
-        setSelectedLessonId(lesList[0]?.id || '');
+        setSelectedLessonId((prev) =>
+          prev && lesList.some((l) => l.id === prev) ? prev : (lesList[0]?.id || '')
+        );
       } catch (err) {
         console.error('Error loading modal students/lessons:', err);
       }
@@ -230,7 +270,94 @@ export default function AttendancePage() {
     return () => {
       active = false;
     };
-  }, [showNewModal, newAttGroupId, newAttDate]);
+  }, [showNewModal, newAttGroupId, newAttDate, lessonRefreshTick]);
+
+  // Load selected lesson teacher's live Variant C workload
+  useEffect(() => {
+    let active = true;
+
+    async function loadTeacherWorkload() {
+      const selectedLesson = dayLessons.find((l) => l.id === selectedLessonId);
+      if (!showNewModal || !selectedLesson?.teacher_id) {
+        if (active) setSelectedTeacherWorkload(null);
+        return;
+      }
+
+      try {
+        setLoadingTeacherWorkload(true);
+        const { data: { session } } = await supabase.auth.getSession();
+        if (!session?.access_token) return;
+
+        const res = await fetch(
+          `/api/teachers/workload?date=${encodeURIComponent(newAttDate || getTashkentTodayStr())}&teacherId=${encodeURIComponent(selectedLesson.teacher_id)}`,
+          {
+            headers: { Authorization: `Bearer ${session.access_token}` },
+            cache: 'no-store',
+          }
+        );
+        if (!res.ok) return;
+        const json = await res.json();
+        if (active) {
+          setSelectedTeacherWorkload(json.teachers?.[0] || null);
+        }
+      } catch (err) {
+        console.error('Error loading teacher workload in attendance modal:', err);
+      } finally {
+        if (active) setLoadingTeacherWorkload(false);
+      }
+    }
+
+    loadTeacherWorkload();
+    return () => {
+      active = false;
+    };
+  }, [showNewModal, selectedLessonId, dayLessons, newAttDate, lessonRefreshTick]);
+
+  const handleQuickLessonStatus = async (nextStatus) => {
+    if (!canWrite || !selectedLessonId) return;
+
+    let reasonText = '';
+    if (nextStatus === 'cancelled' || nextStatus === 'not_held') {
+      const promptMsg = nextStatus === 'cancelled'
+        ? "Darsni 'Bekor qilindi' deb belgilash sababini kiriting (ixtiyoriy):"
+        : "Darsni 'O\\'tkazilmadi' deb belgilash sababini kiriting (ixtiyoriy):";
+      const input = window.prompt(promptMsg, '');
+      if (input === null) return;
+      reasonText = input;
+    } else if (nextStatus === 'scheduled') {
+      if (!confirm("Ushbu darsni qayta faollashtirib, o'qituvchi yuklamasini tiklamoqchimisiz?")) {
+        return;
+      }
+    }
+
+    try {
+      setUpdatingLessonStatus(true);
+      const { data: { session } } = await supabase.auth.getSession();
+      const token = session?.access_token;
+      if (!token) throw new Error('Sessiya topilmadi');
+
+      const res = await fetch(`/api/lessons/${selectedLessonId}/status`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          status: nextStatus,
+          status_reason: reasonText,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Dars holatini o'zgartirishda xatolik");
+
+      setLessonRefreshTick((t) => t + 1);
+      fetchAttendance();
+    } catch (err) {
+      alert('Xato: ' + err.message);
+    } finally {
+      setUpdatingLessonStatus(false);
+    }
+  };
 
   // Overlay existing attendance when lesson or students change
   useEffect(() => {
@@ -302,6 +429,11 @@ export default function AttendancePage() {
     }
     if (!currentUser?.id) {
       return alert('Foydalanuvchi sessiyasi topilmadi, sahifani yangilang.');
+    }
+
+    const activeSelectedLesson = dayLessons.find((l) => l.id === selectedLessonId);
+    if (activeSelectedLesson && (activeSelectedLesson.status === 'cancelled' || activeSelectedLesson.status === 'not_held')) {
+      return alert("Bekor qilingan yoki o'tkazilmagan dars uchun davomat saqlab bo'lmaydi!");
     }
 
     // Validate late_hours before DB calls
@@ -640,7 +772,7 @@ export default function AttendancePage() {
             </div>
 
             {dayLessons.length > 1 && (
-              <div className={styles.formField} style={{ marginBottom: '16px' }}>
+              <div className={styles.formField} style={{ marginBottom: '12px' }}>
                 <label>Dars (mashg'ulot)</label>
                 <select
                   className="input"
@@ -661,6 +793,144 @@ export default function AttendancePage() {
               </div>
             )}
 
+            {(() => {
+              const selectedLesson = dayLessons.find(l => l.id === selectedLessonId);
+              if (!selectedLesson) return null;
+
+              const displayStatus = getLessonDisplayStatus(selectedLesson);
+              const totalParas = Math.max(1, getLessonParaCount(selectedLesson));
+              const plannedHours = getLessonPlannedHours(selectedLesson);
+              const isInactive = selectedLesson.status === 'cancelled' || selectedLesson.status === 'not_held';
+              const teacherName = selectedTeacherWorkload?.full_name || selectedLesson.teachers?.full_name;
+              const annualLimit = selectedTeacherWorkload?.annual_limit || DEFAULT_TEACHER_MAX_HOURS;
+              const actualTaught = selectedTeacherWorkload?.actual_taught_hours ?? 0;
+              const remainingLimit = selectedTeacherWorkload?.remaining_limit ?? (annualLimit - actualTaught);
+              const overLimit = selectedTeacherWorkload?.over_limit_hours ?? Math.max(0, actualTaught - annualLimit);
+
+              return (
+                <div style={{
+                  padding: '12px 14px',
+                  marginBottom: '14px',
+                  borderRadius: '10px',
+                  background: 'var(--bg-secondary)',
+                  border: '1px solid var(--border)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '8px',
+                }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <div style={{ fontSize: '0.9rem', fontWeight: '600' }}>
+                      {selectedLesson.start_time && selectedLesson.end_time
+                        ? `${selectedLesson.start_time.substring(0, 5)}-${selectedLesson.end_time.substring(0, 5)} • `
+                        : ''}
+                      {selectedLesson.title || 'Dars'}
+                    </div>
+                    <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
+                      <span style={{
+                        fontSize: '0.75rem',
+                        padding: '2px 8px',
+                        borderRadius: '999px',
+                        background: displayStatus.bg,
+                        color: displayStatus.color,
+                        fontWeight: '600',
+                      }}>
+                        {displayStatus.label}
+                      </span>
+                      <span style={{
+                        fontSize: '0.75rem',
+                        padding: '2px 8px',
+                        borderRadius: '6px',
+                        background: 'rgba(148, 163, 184, 0.14)',
+                        color: 'var(--text-secondary)',
+                        fontWeight: '600',
+                      }}>
+                        {isInactive ? `${totalParas} para (0 soat)` : `${totalParas} para (${plannedHours} soat)`}
+                      </span>
+                    </div>
+                  </div>
+
+                  {teacherName && (
+                    <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+                      O'qituvchi: <strong>{teacherName}</strong>
+                      {loadingTeacherWorkload ? ' — yuklama yuklanmoqda...' : selectedTeacherWorkload ? (
+                        <>
+                          {' • '}Amalda o'tilgan: <strong style={{ color: 'var(--primary)' }}>{actualTaught} / {annualLimit} soat</strong>
+                          {' • '}
+                          <span style={{ color: overLimit > 0 ? '#dc2626' : '#16a34a', fontWeight: '600' }}>
+                            {overLimit > 0 ? `Oshgan: +${overLimit} s` : `Qolgan: ${remainingLimit} s`}
+                          </span>
+                        </>
+                      ) : null}
+                    </div>
+                  )}
+
+                  {selectedLesson.status_reason && (
+                    <div style={{ fontSize: '0.78rem', color: '#d97706' }}>
+                      Izoh: {selectedLesson.status_reason}
+                    </div>
+                  )}
+
+                  {canWrite && (
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '2px' }}>
+                      {isInactive ? (
+                        <button
+                          type="button"
+                          className="btn btn-secondary"
+                          style={{ padding: '4px 10px', fontSize: '0.78rem', color: '#16a34a', borderColor: '#86efac' }}
+                          disabled={updatingLessonStatus}
+                          onClick={() => handleQuickLessonStatus('scheduled')}
+                        >
+                          Darsni tiklash
+                        </button>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            style={{ padding: '4px 10px', fontSize: '0.78rem', color: '#dc2626', borderColor: '#fecaca' }}
+                            disabled={updatingLessonStatus}
+                            onClick={() => handleQuickLessonStatus('cancelled')}
+                          >
+                            Bekor qilindi
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            style={{ padding: '4px 10px', fontSize: '0.78rem', color: '#d97706', borderColor: '#fde68a' }}
+                            disabled={updatingLessonStatus}
+                            onClick={() => handleQuickLessonStatus('not_held')}
+                          >
+                            O'tkazilmadi
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+
+            {(() => {
+              const selectedLesson = dayLessons.find(l => l.id === selectedLessonId);
+              const isInactive = selectedLesson && (selectedLesson.status === 'cancelled' || selectedLesson.status === 'not_held');
+              if (isInactive) {
+                return (
+                  <div style={{
+                    padding: '12px 14px',
+                    marginBottom: '14px',
+                    borderRadius: '8px',
+                    background: '#fee2e2',
+                    color: '#991b1b',
+                    fontSize: '0.88rem',
+                    border: '1px solid #fecaca',
+                  }}>
+                    Ushbu dars bekor qilingan yoki o'tkazilmagan deb belgilangan. O'qituvchi yuklamasi hisoblanmaydi va davomat kiritib bo'lmaydi.
+                  </div>
+                );
+              }
+              return null;
+            })()}
+
             {loadedExistingCount > 0 && (
               <div
                 style={{
@@ -677,84 +947,88 @@ export default function AttendancePage() {
               </div>
             )}
 
-            {groupStudents.length > 0 && (
-              <div>
-                <div style={{ marginBottom: '16px' }}>
-                  {groupStudents.map(s => {
-                    const att = newAttData[s.id] || { status: 'present', late_hours: 0 };
-                    const status = att.status;
-                    return (
-                      <div key={s.id} className={styles.studentRow}>
-                        <div className={styles.studentName}>{s.users?.full_name}</div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                          <div className={styles.statusGroup}>
-                            <button
-                              type="button"
-                              className={`${styles.statusBtn} ${status === 'present' ? styles.statusPresent : ''}`}
-                              onClick={() => setNewAttData({ ...newAttData, [s.id]: { status: 'present', late_hours: 0 } })}
-                            >
-                              Kelgan
-                            </button>
-                            <button
-                              type="button"
-                              className={`${styles.statusBtn} ${status === 'absent' ? styles.statusAbsent : ''}`}
-                              onClick={() => setNewAttData({ ...newAttData, [s.id]: { status: 'absent', late_hours: 0 } })}
-                            >
-                              Kelmagan
-                            </button>
-                            <button
-                              type="button"
-                              className={`${styles.statusBtn} ${status === 'excused' ? styles.statusExcused : ''}`}
-                              onClick={() => setNewAttData({ ...newAttData, [s.id]: { status: 'excused', late_hours: 0 } })}
-                            >
-                              Sababli
-                            </button>
-                            <button
-                              type="button"
-                              className={`${styles.statusBtn} ${status === 'late' ? styles.statusLate : ''}`}
-                              onClick={() =>
-                                setNewAttData({
-                                  ...newAttData,
-                                  [s.id]: { status: 'late', late_hours: att.late_hours > 0 ? att.late_hours : 1 },
-                                })
-                              }
-                            >
-                              Kech qoldi
-                            </button>
-                          </div>
-                          {status === 'late' && (
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                              <input
-                                type="number"
-                                min="1"
-                                max="6"
-                                className="input"
-                                style={{ width: '64px', padding: '4px 8px' }}
-                                value={att.late_hours || 1}
-                                onChange={(e) =>
+            {groupStudents.length > 0 && (() => {
+              const selectedLesson = dayLessons.find(l => l.id === selectedLessonId);
+              const isInactive = selectedLesson && (selectedLesson.status === 'cancelled' || selectedLesson.status === 'not_held');
+              return (
+                <div>
+                  <div style={{ marginBottom: '16px', opacity: isInactive ? 0.5 : 1, pointerEvents: isInactive ? 'none' : 'auto' }}>
+                    {groupStudents.map(s => {
+                      const att = newAttData[s.id] || { status: 'present', late_hours: 0 };
+                      const status = att.status;
+                      return (
+                        <div key={s.id} className={styles.studentRow}>
+                          <div className={styles.studentName}>{s.users?.full_name}</div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                            <div className={styles.statusGroup}>
+                              <button
+                                type="button"
+                                className={`${styles.statusBtn} ${status === 'present' ? styles.statusPresent : ''}`}
+                                onClick={() => setNewAttData({ ...newAttData, [s.id]: { status: 'present', late_hours: 0 } })}
+                              >
+                                Kelgan
+                              </button>
+                              <button
+                                type="button"
+                                className={`${styles.statusBtn} ${status === 'absent' ? styles.statusAbsent : ''}`}
+                                onClick={() => setNewAttData({ ...newAttData, [s.id]: { status: 'absent', late_hours: 0 } })}
+                              >
+                                Kelmagan
+                              </button>
+                              <button
+                                type="button"
+                                className={`${styles.statusBtn} ${status === 'excused' ? styles.statusExcused : ''}`}
+                                onClick={() => setNewAttData({ ...newAttData, [s.id]: { status: 'excused', late_hours: 0 } })}
+                              >
+                                Sababli
+                              </button>
+                              <button
+                                type="button"
+                                className={`${styles.statusBtn} ${status === 'late' ? styles.statusLate : ''}`}
+                                onClick={() =>
                                   setNewAttData({
                                     ...newAttData,
-                                    [s.id]: { ...att, status: 'late', late_hours: e.target.value },
+                                    [s.id]: { status: 'late', late_hours: att.late_hours > 0 ? att.late_hours : 1 },
                                   })
                                 }
-                              />
-                              <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>soat</span>
+                              >
+                                Kech qoldi
+                              </button>
                             </div>
-                          )}
+                            {status === 'late' && (
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                                <input
+                                  type="number"
+                                  min="1"
+                                  max="6"
+                                  className="input"
+                                  style={{ width: '64px', padding: '4px 8px' }}
+                                  value={att.late_hours || 1}
+                                  onChange={(e) =>
+                                    setNewAttData({
+                                      ...newAttData,
+                                      [s.id]: { ...att, status: 'late', late_hours: e.target.value },
+                                    })
+                                  }
+                                />
+                                <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>soat</span>
+                              </div>
+                            )}
+                          </div>
                         </div>
-                      </div>
-                    );
-                  })}
+                      );
+                    })}
+                  </div>
+                  <button
+                    className={`btn btn-primary ${styles.saveBtn}`}
+                    onClick={handleSaveNewAttendance}
+                    disabled={isSaving || isInactive}
+                  >
+                    {isSaving ? 'Saqlanmoqda...' : 'Davomatni saqlash'}
+                  </button>
                 </div>
-                <button
-                  className={`btn btn-primary ${styles.saveBtn}`}
-                  onClick={handleSaveNewAttendance}
-                  disabled={isSaving}
-                >
-                  {isSaving ? 'Saqlanmoqda...' : 'Davomatni saqlash'}
-                </button>
-              </div>
-            )}
+              );
+            })()}
             {newAttGroupId && groupStudents.length === 0 && (
               <p style={{ color: 'var(--text-muted)', textAlign: 'center', padding: '20px 0' }}>
                 Ushbu guruhda faol tinglovchilar topilmadi.

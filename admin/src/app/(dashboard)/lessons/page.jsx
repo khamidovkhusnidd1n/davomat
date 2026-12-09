@@ -1,19 +1,30 @@
 'use client';
 import { useState, useEffect } from 'react';
 import { supabase } from '@/lib/supabase';
-import { Search, Calendar, Eye, Plus, X, Edit, Trash } from 'lucide-react';
+import {
+  Search,
+  Calendar,
+  Eye,
+  Plus,
+  Edit,
+  Trash,
+  FileSpreadsheet,
+  SlidersHorizontal,
+  AlertTriangle,
+} from 'lucide-react';
 import Link from 'next/link';
-import { FileSpreadsheet } from 'lucide-react';
 import ExcelLessonsImport from '@/components/ExcelLessonsImport/ExcelLessonsImport';
 import Modal from '@/components/Modal/Modal';
 import {
-  calculateAcademicHours,
-  isLessonDeducted,
-  getTashkentTodayStr,
-  formatDateUz,
-  teacherMatchesEducationType,
-  getManualSubjectHours,
   DEFAULT_TEACHER_MAX_HOURS,
+  formatDateUz,
+  getLessonDisplayStatus,
+  getLessonEffectiveParas,
+  getLessonParaCount,
+  getLessonPlannedHours,
+  getTashkentTodayStr,
+  inferParaCount,
+  teacherMatchesEducationType,
 } from '@/lib/academicHours';
 import { fetchAllRows } from '@/lib/supabasePagination';
 import styles from './page.module.css';
@@ -24,31 +35,36 @@ export default function LessonsPage() {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [selectedGroup, setSelectedGroup] = useState('all');
-  
+
   // Modal states
   const [showModal, setShowModal] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
+  const [showStatusModal, setShowStatusModal] = useState(false);
   const [showImport, setShowImport] = useState(false);
   const [activeTab, setActiveTab] = useState('active');
   const [saving, setSaving] = useState(false);
   const [editing, setEditing] = useState(false);
+  const [updatingStatus, setUpdatingStatus] = useState(false);
   const [userRole, setUserRole] = useState(null);
   const [schedules, setSchedules] = useState([]);
 
   const [subjects, setSubjects] = useState([]);
   const [teachers, setTeachers] = useState([]);
   const [teacherSubjects, setTeacherSubjects] = useState([]);
+  const [addParaManual, setAddParaManual] = useState(false);
+  const [editParaManual, setEditParaManual] = useState(false);
 
   const [formData, setFormData] = useState({
     group_id: '',
     lesson_date: getTashkentTodayStr(),
     title: '',
     start_time: '09:00',
-    end_time: '13:00',
+    end_time: '13:40',
+    para_count: 3,
     subject_id: '',
     teacher_id: '',
     custom_subject_name: '',
-    lesson_type: 'practice'
+    lesson_type: 'practice',
   });
   const [editFormData, setEditFormData] = useState({
     id: '',
@@ -56,11 +72,18 @@ export default function LessonsPage() {
     lesson_date: '',
     title: '',
     start_time: '09:00',
-    end_time: '13:00',
+    end_time: '13:40',
+    para_count: 3,
     subject_id: '',
     teacher_id: '',
     custom_subject_name: '',
-    lesson_type: 'practice'
+    lesson_type: 'practice',
+  });
+  const [statusTarget, setStatusTarget] = useState(null);
+  const [statusForm, setStatusForm] = useState({
+    status: 'scheduled',
+    cancelled_paras: 0,
+    status_reason: '',
   });
 
   useEffect(() => {
@@ -77,53 +100,23 @@ export default function LessonsPage() {
     if (data) setSubjects(data);
   }
 
-  async function fetchTeachers() {
-    const [{ data }, allLessons] = await Promise.all([
-      supabase
-        .from('teachers')
-        .select(`
-          id, 
-          full_name, 
-          education_type,
-          max_hours,
-          teacher_subjects(completed_hours, completed_theory_hours, completed_practice_hours)
-        `)
-        .order('full_name'),
-      fetchAllRows(() =>
-        supabase
-          .from('lessons')
-          .select('teacher_id, lesson_date, start_time, end_time')
-          .not('teacher_id', 'is', null)
-      ),
-    ]);
+  async function fetchTeachers(targetDate = getTashkentTodayStr()) {
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) return;
 
-    if (data) {
-      const lessonsByTeacher = new Map();
-      for (const l of allLessons) {
-        if (!lessonsByTeacher.has(l.teacher_id)) lessonsByTeacher.set(l.teacher_id, []);
-        lessonsByTeacher.get(l.teacher_id).push(l);
-      }
-
-      const teachersWithStats = data.map((t) => {
-        const lesData = lessonsByTeacher.get(t.id) || [];
-        const manualCompleted = t.teacher_subjects?.reduce((sum, ts) => sum + getManualSubjectHours(ts), 0) || 0;
-
-        // Soat faqat dars boshlanganidan 1 soat o'tgach ayriladi
-        const dynamicHours = lesData
-          .filter(l => isLessonDeducted(l.lesson_date, l.start_time))
-          .reduce((sum, l) => sum + calculateAcademicHours(l.start_time, l.end_time), 0);
-
-        const completedHours = manualCompleted + dynamicHours;
-        const maxLimit = t.max_hours || DEFAULT_TEACHER_MAX_HOURS;
-
-        return {
-          ...t,
-          max_hours: maxLimit,
-          completed_hours: completedHours,
-          limit_reached: completedHours >= maxLimit
-        };
-      });
-      setTeachers(teachersWithStats);
+      const res = await fetch(
+        `/api/teachers/workload?date=${encodeURIComponent(targetDate || getTashkentTodayStr())}`,
+        {
+          headers: { Authorization: `Bearer ${session.access_token}` },
+          cache: 'no-store',
+        }
+      );
+      if (!res.ok) return;
+      const json = await res.json();
+      setTeachers(json.teachers || []);
+    } catch (err) {
+      console.error('Error fetching teachers workload:', err);
     }
   }
 
@@ -156,29 +149,43 @@ export default function LessonsPage() {
           setUserRole(userData.role);
         }
       }
-      
-      const data = await fetchAllRows(() =>
-        supabase
-          .from('lessons')
-          .select(`
-            id,
-            title,
-            lesson_date,
-            start_time,
-            end_time,
-            group_id,
-            schedule_id,
-            teacher_id,
-            subject_id,
-            lesson_type,
-            groups ( name, course_name, education_type, status ),
-            users!lessons_created_by_fkey ( full_name ),
-            teachers ( full_name ),
-            subjects ( name ),
-            attendance ( status )
-          `)
-          .order('lesson_date', { ascending: false })
-      );
+
+      const loadRows = async (withExtendedCols) => {
+        const extCols = withExtendedCols ? 'status, para_count, cancelled_paras, status_reason, ' : '';
+        return await fetchAllRows(() =>
+          supabase
+            .from('lessons')
+            .select(`
+              id,
+              title,
+              lesson_date,
+              start_time,
+              end_time,
+              group_id,
+              schedule_id,
+              teacher_id,
+              subject_id,
+              lesson_type,
+              ${extCols}groups ( name, course_name, education_type, status ),
+              users!lessons_created_by_fkey ( full_name ),
+              teachers ( full_name ),
+              subjects ( name ),
+              attendance ( status )
+            `)
+            .order('lesson_date', { ascending: false })
+        );
+      };
+
+      let data;
+      try {
+        data = await loadRows(true);
+      } catch (lErr) {
+        if (lErr?.code === '42703') {
+          data = await loadRows(false);
+        } else {
+          throw lErr;
+        }
+      }
 
       setLessons(data);
     } catch (error) {
@@ -188,6 +195,7 @@ export default function LessonsPage() {
     }
   }
   const isWriteEnabled = userRole === 'sysadmin' || userRole === 'admin' || userRole === 'academic';
+  const canChangeStatus = ['sysadmin', 'admin', 'academic', 'nazoratchi'].includes(userRole);
 
   const filteredLessons = lessons.filter(l => {
     const isArchived = l.groups?.status === 'archived';
@@ -224,8 +232,6 @@ export default function LessonsPage() {
   async function handleSaveLesson(e) {
     e.preventDefault();
     if (!formData.group_id || !formData.lesson_date || !formData.start_time || !formData.end_time) return;
-    
-
 
     try {
       setSaving(true);
@@ -236,29 +242,35 @@ export default function LessonsPage() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
+          'Authorization': `Bearer ${token}`,
         },
-        body: JSON.stringify(formData)
+        body: JSON.stringify({
+          ...formData,
+          para_count: Number(formData.para_count) || 1,
+        }),
       });
 
       const result = await res.json();
       if (!res.ok) throw new Error(result.error || 'Saqlashda xatolik yuz berdi');
 
       setShowModal(false);
+      setAddParaManual(false);
+      const todayStr = getTashkentTodayStr();
       setFormData({
         group_id: '',
-        lesson_date: getTashkentTodayStr(),
+        lesson_date: todayStr,
         title: '',
         start_time: '09:00',
-        end_time: '13:00',
+        end_time: '13:40',
+        para_count: 3,
         subject_id: '',
         teacher_id: '',
         custom_subject_name: '',
-        lesson_type: 'practice'
+        lesson_type: 'practice',
       });
       fetchLessons(true);
       fetchSchedules();
-      fetchTeachers();
+      fetchTeachers(formData.lesson_date || todayStr);
     } catch (err) {
       console.error(err);
       alert('Xatolik yuz berdi: ' + err.message);
@@ -271,11 +283,13 @@ export default function LessonsPage() {
     const { startTime, endTime, cleanTitle } = parseLessonTitle(lesson.title, lesson.schedule_id, schedules);
     const actualStart = lesson.start_time ? lesson.start_time.substring(0, 5) : startTime;
     const actualEnd = lesson.end_time ? lesson.end_time.substring(0, 5) : endTime;
-    const assigned = lesson.teacher_id 
-      ? teacherSubjects.filter(ts => ts.teacher_id === lesson.teacher_id).map(ts => ts.subject_id)
+    const explicitParas = lesson.para_count || Math.max(1, inferParaCount(actualStart, actualEnd, 1));
+    const assigned = lesson.teacher_id
+      ? teacherSubjects.filter((ts) => ts.teacher_id === lesson.teacher_id).map((ts) => ts.subject_id)
       : [];
     const isAssigned = assigned.includes(lesson.subject_id);
 
+    setEditParaManual(Boolean(lesson.para_count));
     setEditFormData({
       id: lesson.id,
       group_id: lesson.group_id || '',
@@ -283,18 +297,19 @@ export default function LessonsPage() {
       title: cleanTitle,
       start_time: actualStart,
       end_time: actualEnd,
+      para_count: explicitParas,
       subject_id: (lesson.subject_id && isAssigned) ? lesson.subject_id : (lesson.subject_id ? 'custom_subject' : ''),
       teacher_id: lesson.teacher_id || '',
-      custom_subject_name: (!isAssigned && lesson.subject_id) ? (subjects.find(s => s.id === lesson.subject_id)?.name || '') : '',
-      lesson_type: lesson.lesson_type || 'practice'
+      custom_subject_name: (!isAssigned && lesson.subject_id) ? (subjects.find((s) => s.id === lesson.subject_id)?.name || '') : '',
+      lesson_type: lesson.lesson_type || 'practice',
     });
+    fetchTeachers(lesson.lesson_date || getTashkentTodayStr());
     setShowEditModal(true);
   };
 
   const handleUpdateLesson = async (e) => {
     e.preventDefault();
     if (!editFormData.group_id || !editFormData.lesson_date || !editFormData.start_time || !editFormData.end_time) return;
-
 
     try {
       setEditing(true);
@@ -305,9 +320,12 @@ export default function LessonsPage() {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`
+          'Authorization': `Bearer ${token}`,
         },
-        body: JSON.stringify(editFormData)
+        body: JSON.stringify({
+          ...editFormData,
+          para_count: Number(editFormData.para_count) || 1,
+        }),
       });
 
       const result = await res.json();
@@ -316,7 +334,7 @@ export default function LessonsPage() {
       setShowEditModal(false);
       fetchLessons(true);
       fetchSchedules();
-      fetchTeachers();
+      fetchTeachers(editFormData.lesson_date || getTashkentTodayStr());
     } catch (err) {
       console.error(err);
       alert('Xatolik yuz berdi: ' + err.message);
@@ -328,18 +346,90 @@ export default function LessonsPage() {
   const handleDeleteLesson = async (id) => {
     if (!confirm("Haqiqatan ham ushbu darsni o'chirmoqchimisiz? Darsga tegishli barcha davomatlar ham butunlay o'chib ketadi!")) return;
     try {
-      const { error } = await supabase
-        .from('lessons')
-        .delete()
-        .eq('id', id);
-      
-      if (error) throw error;
+      const { data: { session } } = await supabase.auth.getSession();
+      const token = session?.access_token;
+      if (!token) throw new Error('Sessiya topilmadi');
+
+      const res = await fetch(`/api/lessons/${id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "O'chirishda xatolik");
+
       fetchLessons(true);
       fetchTeachers();
     } catch (err) {
       console.error(err);
       alert("O'chirishda xatolik: " + err.message);
     }
+  };
+
+  const openStatusModal = (lesson) => {
+    const totalParas = Math.max(1, getLessonParaCount(lesson));
+    const curCancelled = Math.max(0, Math.min(totalParas, parseInt(lesson.cancelled_paras, 10) || 0));
+    setStatusTarget(lesson);
+    setStatusForm({
+      status: lesson.status || 'scheduled',
+      cancelled_paras: curCancelled,
+      status_reason: lesson.status_reason || '',
+    });
+    setShowStatusModal(true);
+  };
+
+  const handleSaveStatus = async (e) => {
+    e.preventDefault();
+    if (!statusTarget) return;
+    try {
+      setUpdatingStatus(true);
+      const { data: { session } } = await supabase.auth.getSession();
+      const token = session?.access_token;
+      if (!token) throw new Error('Sessiya topilmadi');
+
+      const res = await fetch(`/api/lessons/${statusTarget.id}/status`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          status: statusForm.status,
+          cancelled_paras: Number(statusForm.cancelled_paras) || 0,
+          status_reason: statusForm.status_reason,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Holatni o'zgartirishda xatolik");
+
+      setShowStatusModal(false);
+      setStatusTarget(null);
+      fetchLessons(true);
+      fetchTeachers(statusTarget.lesson_date || getTashkentTodayStr());
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setUpdatingStatus(false);
+    }
+  };
+
+  const updateAddTime = (field, val) => {
+    setFormData((prev) => {
+      const next = { ...prev, [field]: val };
+      if (!addParaManual && next.start_time && next.end_time && next.start_time < next.end_time) {
+        next.para_count = Math.max(1, inferParaCount(next.start_time, next.end_time, 1));
+      }
+      return next;
+    });
+  };
+
+  const updateEditTime = (field, val) => {
+    setEditFormData((prev) => {
+      const next = { ...prev, [field]: val };
+      if (!editParaManual && next.start_time && next.end_time && next.start_time < next.end_time) {
+        next.para_count = Math.max(1, inferParaCount(next.start_time, next.end_time, 1));
+      }
+      return next;
+    });
   };
 
   // Filter logic for teachers
@@ -460,9 +550,14 @@ export default function LessonsPage() {
                     const present = lesson.attendance.filter(a => a.status === 'present').length;
                     const total = lesson.attendance.length;
                     const rate = total > 0 ? Math.round((present / total) * 100) : 0;
-                    
+                    const displayStatus = getLessonDisplayStatus(lesson);
+                    const totalParas = Math.max(1, getLessonParaCount(lesson));
+                    const effectiveParas = getLessonEffectiveParas(lesson);
+                    const plannedHours = getLessonPlannedHours(lesson);
+                    const isInactive = lesson.status === 'cancelled' || lesson.status === 'not_held';
+
                     return (
-                      <tr key={lesson.id}>
+                      <tr key={lesson.id} style={isInactive ? { opacity: 0.7 } : undefined}>
                         <td>{index + 1}</td>
                         <td>
                           <div className={styles.dateWrapper}>
@@ -473,24 +568,48 @@ export default function LessonsPage() {
                         <td style={{ fontWeight: 'bold' }}>{lesson.groups?.name || 'Noma\'lum'}</td>
                         <td>
                           <div className={styles.subjectTopicWrapper}>
-                            {lesson.subjects?.name && (
-                              <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
+                            <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
+                              {lesson.subjects?.name && (
                                 <span className={styles.subjectBadge}>
                                   {lesson.subjects.name}
                                 </span>
-                                <span style={{ 
-                                  fontSize: '0.68rem', 
-                                  padding: '1px 5px', 
-                                  borderRadius: '3px', 
-                                  background: lesson.lesson_type === 'theory' ? 'rgba(59, 130, 246, 0.15)' : lesson.lesson_type === 'field' ? 'rgba(245, 158, 11, 0.15)' : 'rgba(16, 185, 129, 0.15)', 
-                                  color: lesson.lesson_type === 'theory' ? '#3b82f6' : lesson.lesson_type === 'field' ? '#d97706' : '#10b981',
-                                  fontWeight: '600'
-                                }}>
-                                  {lesson.lesson_type === 'theory' ? 'Nazariy' : lesson.lesson_type === 'field' ? "Ko'chma dars" : 'Amaliy'}
-                                </span>
-                              </div>
-                            )}
-                            <div className={styles.topicText}>
+                              )}
+                              <span style={{
+                                fontSize: '0.68rem',
+                                padding: '1px 5px',
+                                borderRadius: '3px',
+                                background: lesson.lesson_type === 'theory' ? 'rgba(59, 130, 246, 0.15)' : lesson.lesson_type === 'field' ? 'rgba(245, 158, 11, 0.15)' : 'rgba(16, 185, 129, 0.15)',
+                                color: lesson.lesson_type === 'theory' ? '#3b82f6' : lesson.lesson_type === 'field' ? '#d97706' : '#10b981',
+                                fontWeight: '600'
+                              }}>
+                                {lesson.lesson_type === 'theory' ? 'Nazariy' : lesson.lesson_type === 'field' ? "Ko'chma dars" : 'Amaliy'}
+                              </span>
+                              <span style={{
+                                fontSize: '0.7rem',
+                                padding: '2px 7px',
+                                borderRadius: '999px',
+                                background: displayStatus.bg,
+                                color: displayStatus.color,
+                                fontWeight: '600',
+                              }}>
+                                {displayStatus.label}
+                              </span>
+                              <span style={{
+                                fontSize: '0.7rem',
+                                padding: '2px 7px',
+                                borderRadius: '4px',
+                                background: 'rgba(148, 163, 184, 0.14)',
+                                color: 'var(--text-secondary)',
+                                fontWeight: '600',
+                              }}>
+                                {isInactive
+                                  ? `${totalParas} para (0 soat)`
+                                  : effectiveParas < totalParas
+                                    ? `${effectiveParas}/${totalParas} para (${plannedHours} soat)`
+                                    : `${totalParas} para (${totalParas * 2} soat)`}
+                              </span>
+                            </div>
+                            <div className={styles.topicText} style={isInactive ? { textDecoration: 'line-through' } : undefined}>
                               {lesson.title || 'Mavzusiz'}
                             </div>
                             {lesson.teachers?.full_name && (
@@ -498,20 +617,43 @@ export default function LessonsPage() {
                                 O'qituvchi: {lesson.teachers.full_name}
                               </span>
                             )}
+                            {lesson.status_reason && (
+                              <span style={{ fontSize: '0.75rem', color: '#d97706' }}>
+                                Sabab: {lesson.status_reason}
+                              </span>
+                            )}
                           </div>
                         </td>
                         <td>{lesson.users?.full_name || 'Tizim'}</td>
                         <td>
-                          {total > 0 ? (
+                          {isInactive ? (
+                            <span style={{ fontSize: '0.8rem', color: displayStatus.color, fontWeight: '500' }}>
+                              {displayStatus.label}
+                            </span>
+                          ) : total > 0 ? (
                             <div className={styles.progressWrapper}>
                               <div className={styles.progressBar}>
-                                <div 
-                                  className={styles.progressFill} 
+                                <div
+                                  className={styles.progressFill}
                                   style={{ width: `${rate}%`, background: rate > 80 ? 'var(--success)' : rate > 50 ? 'var(--warning)' : 'var(--error)' }}
                                 ></div>
                               </div>
                               <span className={styles.progressText}>{rate}% ({present}/{total})</span>
                             </div>
+                          ) : displayStatus.code === 'completed' ? (
+                            <span style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              fontSize: '0.75rem',
+                              padding: '3px 8px',
+                              borderRadius: '6px',
+                              background: 'rgba(245, 158, 11, 0.14)',
+                              color: '#b45309',
+                              fontWeight: '600',
+                            }}>
+                              <AlertTriangle size={12} /> Davomat olinmagan — tekshiring
+                            </span>
                           ) : (
                             <span className={styles.textMuted}>Kiritilmagan</span>
                           )}
@@ -523,6 +665,16 @@ export default function LessonsPage() {
                                 <Eye size={18} />
                               </button>
                             </Link>
+                            {canChangeStatus && (
+                              <button
+                                className={styles.actionBtn}
+                                onClick={() => openStatusModal(lesson)}
+                                title="Dars holatini o'zgartirish (Bekor / O'tkazilmadi / Qisman)"
+                                style={{ color: '#d97706' }}
+                              >
+                                <SlidersHorizontal size={17} />
+                              </button>
+                            )}
                             {isWriteEnabled && (
                               <button className={styles.actionBtn} onClick={() => handleEditClick(lesson)} title="Tahrirlash">
                                 <Edit size={18} />
@@ -577,14 +729,14 @@ export default function LessonsPage() {
             </select>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '0.75rem' }}>
             <div className="form-group">
               <label>Dars boshlanishi</label>
               <input 
                 type="time" 
                 className="input" 
                 value={formData.start_time}
-                onChange={(e) => setFormData({...formData, start_time: e.target.value})}
+                onChange={(e) => updateAddTime('start_time', e.target.value)}
                 required
               />
             </div>
@@ -594,9 +746,25 @@ export default function LessonsPage() {
                 type="time" 
                 className="input" 
                 value={formData.end_time}
-                onChange={(e) => setFormData({...formData, end_time: e.target.value})}
+                onChange={(e) => updateAddTime('end_time', e.target.value)}
                 required
               />
+            </div>
+            <div className="form-group">
+              <label>Para soni</label>
+              <select
+                className="input"
+                value={formData.para_count}
+                onChange={(e) => {
+                  setAddParaManual(true);
+                  setFormData({ ...formData, para_count: Number(e.target.value) });
+                }}
+                required
+              >
+                {[1, 2, 3, 4, 5, 6].map((p) => (
+                  <option key={p} value={p}>{p} para ({p * 2} soat)</option>
+                ))}
+              </select>
             </div>
           </div>
 
@@ -607,7 +775,11 @@ export default function LessonsPage() {
                 type="date" 
                 className="input" 
                 value={formData.lesson_date}
-                onChange={(e) => setFormData({...formData, lesson_date: e.target.value})}
+                onChange={(e) => {
+                  const newDate = e.target.value;
+                  setFormData({...formData, lesson_date: newDate});
+                  if (newDate) fetchTeachers(newDate);
+                }}
                 required
               />
             </div>
@@ -648,11 +820,15 @@ export default function LessonsPage() {
               required
             >
               <option value="">O'qituvchini tanlang</option>
-              {displayTeachers.map(t => (
-                <option key={t.id} value={t.id}>
-                  {t.full_name} {t.limit_reached ? `(Limit to'lgan: ${t.completed_hours}/${t.max_hours || DEFAULT_TEACHER_MAX_HOURS} s)` : `(${t.completed_hours}/${t.max_hours || DEFAULT_TEACHER_MAX_HOURS} s)`}
-                </option>
-              ))}
+              {displayTeachers.map(t => {
+                const taught = t.actual_taught_hours ?? t.completed_hours ?? 0;
+                const limit = t.annual_limit || t.max_hours || DEFAULT_TEACHER_MAX_HOURS;
+                return (
+                  <option key={t.id} value={t.id}>
+                    {t.full_name} {t.limit_reached ? `(Limit to'lgan: ${taught}/${limit} s)` : `(${taught}/${limit} s)`}
+                  </option>
+                );
+              })}
             </select>
           </div>
 
@@ -761,14 +937,14 @@ export default function LessonsPage() {
             </select>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '0.75rem' }}>
             <div className="form-group">
               <label>Dars boshlanishi</label>
               <input 
                 type="time" 
                 className="input" 
                 value={editFormData.start_time}
-                onChange={(e) => setEditFormData({...editFormData, start_time: e.target.value})}
+                onChange={(e) => updateEditTime('start_time', e.target.value)}
                 required
               />
             </div>
@@ -778,9 +954,25 @@ export default function LessonsPage() {
                 type="time" 
                 className="input" 
                 value={editFormData.end_time}
-                onChange={(e) => setEditFormData({...editFormData, end_time: e.target.value})}
+                onChange={(e) => updateEditTime('end_time', e.target.value)}
                 required
               />
+            </div>
+            <div className="form-group">
+              <label>Para soni</label>
+              <select
+                className="input"
+                value={editFormData.para_count}
+                onChange={(e) => {
+                  setEditParaManual(true);
+                  setEditFormData({ ...editFormData, para_count: Number(e.target.value) });
+                }}
+                required
+              >
+                {[1, 2, 3, 4, 5, 6].map((p) => (
+                  <option key={p} value={p}>{p} para ({p * 2} soat)</option>
+                ))}
+              </select>
             </div>
           </div>
 
@@ -791,7 +983,11 @@ export default function LessonsPage() {
                 type="date" 
                 className="input" 
                 value={editFormData.lesson_date}
-                onChange={(e) => setEditFormData({...editFormData, lesson_date: e.target.value})}
+                onChange={(e) => {
+                  const newDate = e.target.value;
+                  setEditFormData({...editFormData, lesson_date: newDate});
+                  if (newDate) fetchTeachers(newDate);
+                }}
                 required
               />
             </div>
@@ -832,11 +1028,15 @@ export default function LessonsPage() {
               required
             >
               <option value="">O'qituvchini tanlang</option>
-              {displayEditTeachers.map(t => (
-                <option key={t.id} value={t.id}>
-                  {t.full_name} {t.limit_reached ? `(Limit to'lgan: ${t.completed_hours}/${t.max_hours || DEFAULT_TEACHER_MAX_HOURS} s)` : `(${t.completed_hours}/${t.max_hours || DEFAULT_TEACHER_MAX_HOURS} s)`}
-                </option>
-              ))}
+              {displayEditTeachers.map(t => {
+                const taught = t.actual_taught_hours ?? t.completed_hours ?? 0;
+                const limit = t.annual_limit || t.max_hours || DEFAULT_TEACHER_MAX_HOURS;
+                return (
+                  <option key={t.id} value={t.id}>
+                    {t.full_name} {t.limit_reached ? `(Limit to'lgan: ${taught}/${limit} s)` : `(${taught}/${limit} s)`}
+                  </option>
+                );
+              })}
             </select>
           </div>
 
@@ -913,10 +1113,100 @@ export default function LessonsPage() {
         </form>
       </Modal>
 
+      <Modal
+        isOpen={showStatusModal}
+        onClose={() => setShowStatusModal(false)}
+        title="Dars holatini boshqarish"
+      >
+        {statusTarget && (() => {
+          const totalParas = Math.max(1, getLessonParaCount(statusTarget));
+          const isFullInactive = statusForm.status === 'cancelled' || statusForm.status === 'not_held';
+          const previewEffective = isFullInactive
+            ? 0
+            : Math.max(0, totalParas - (Number(statusForm.cancelled_paras) || 0));
+
+          return (
+            <form onSubmit={handleSaveStatus}>
+              <div style={{ marginBottom: '14px', padding: '10px 12px', borderRadius: '8px', background: 'var(--bg-secondary)', border: '1px solid var(--border)', fontSize: '0.88rem' }}>
+                <div><strong>{statusTarget.groups?.name || 'Guruh'}</strong> — {formatDateUz(statusTarget.lesson_date)}</div>
+                <div style={{ color: 'var(--text-secondary)', marginTop: '2px' }}>{statusTarget.title || 'Dars'}</div>
+              </div>
+
+              <div className="form-group">
+                <label>Dars holati</label>
+                <select
+                  className="input"
+                  value={statusForm.status}
+                  onChange={(e) => {
+                    const nextSt = e.target.value;
+                    setStatusForm((prev) => ({
+                      ...prev,
+                      status: nextSt,
+                      cancelled_paras: nextSt === 'cancelled' || nextSt === 'not_held' ? totalParas : 0,
+                    }));
+                  }}
+                >
+                  <option value="scheduled">Rejalashtirilgan / Faol (vaqt bo'yicha)</option>
+                  <option value="completed">O'tkazildi (qo'lda tasdiqlash)</option>
+                  <option value="cancelled">Bekor qilindi (soat hisoblanmaydi)</option>
+                  <option value="not_held">O'tkazilmadi (soat hisoblanmaydi)</option>
+                </select>
+              </div>
+
+              {!isFullInactive && totalParas > 1 && (
+                <div className="form-group">
+                  <label>Bekor qilingan paralar soni (Jami: {totalParas} para)</label>
+                  <select
+                    className="input"
+                    value={statusForm.cancelled_paras}
+                    onChange={(e) => setStatusForm((prev) => ({ ...prev, cancelled_paras: Number(e.target.value) }))}
+                  >
+                    {Array.from({ length: totalParas }, (_, k) => k).map((c) => (
+                      <option key={c} value={c}>
+                        {c === 0
+                          ? `Barchasi o'tiladi (${totalParas} para = ${totalParas * 2} soat)`
+                          : `${c} ta para bekor (${totalParas - c} para = ${(totalParas - c) * 2} soat)`}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div style={{ marginBottom: '14px', fontSize: '0.86rem', color: isFullInactive ? '#dc2626' : '#16a34a', fontWeight: '600' }}>
+                Yuklama hisobi: {previewEffective} para ({previewEffective * 2} akademik soat)
+              </div>
+
+              <div className="form-group">
+                <label>Sabab / Izoh (ixtiyoriy)</label>
+                <input
+                  type="text"
+                  className="input"
+                  placeholder="Masalan: O'qituvchi xizmat safarida..."
+                  value={statusForm.status_reason}
+                  onChange={(e) => setStatusForm((prev) => ({ ...prev, status_reason: e.target.value }))}
+                />
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginTop: '1.25rem' }}>
+                <button type="button" className="btn btn-secondary" onClick={() => setShowStatusModal(false)} disabled={updatingStatus}>
+                  Bekor qilish
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={updatingStatus}>
+                  {updatingStatus ? 'Saqlanmoqda...' : 'Saqlash'}
+                </button>
+              </div>
+            </form>
+          );
+        })()}
+      </Modal>
+
       <ExcelLessonsImport
         isOpen={showImport}
         onClose={() => setShowImport(false)}
-        onSuccess={() => fetchLessons(true)}
+        onSuccess={() => {
+          fetchLessons(true);
+          fetchTeachers();
+        }}
       />
     </div>
   );

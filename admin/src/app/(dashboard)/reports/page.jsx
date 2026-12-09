@@ -6,7 +6,12 @@ import ExcelJS from 'exceljs';
 import { saveAs } from 'file-saver';
 import { BarChart3, AlertTriangle, FileSpreadsheet, FileText } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
-import { calculateAcademicHours, getTashkentTodayStr, formatDateUz } from '@/lib/academicHours';
+import {
+  calculateAcademicHours,
+  getLessonPlannedHours,
+  getTashkentTodayStr,
+  formatDateUz,
+} from '@/lib/academicHours';
 import { fetchAllRows } from '@/lib/supabasePagination';
 import { sanitizeExcelText, buildUniqueSheetName, toPdfSafeText } from '@/lib/exportUtils';
 import TeacherAnalyticsTab from './TeacherAnalyticsTab';
@@ -73,20 +78,33 @@ export default function ReportsPage() {
             `)
             .order('id', { ascending: true })
         ),
-        fetchAllRows(() => {
-          let q = supabase
-            .from('lessons')
-            .select('id, group_id, lesson_date, start_time, end_time, title')
-            .order('lesson_date', { ascending: true })
-            .order('start_time', { ascending: true })
-            .order('id', { ascending: true });
-          if (filterType === 'month' && startDate && endDate) {
-            q = q.gte('lesson_date', startDate).lte('lesson_date', endDate);
-          } else if (filterType === 'date' && selectedDate) {
-            q = q.eq('lesson_date', selectedDate);
+        (async () => {
+          const buildLessonQuery = (withExtendedCols) => {
+            const cols = withExtendedCols
+              ? 'id, group_id, lesson_date, start_time, end_time, title, status, para_count, cancelled_paras'
+              : 'id, group_id, lesson_date, start_time, end_time, title';
+            let q = supabase
+              .from('lessons')
+              .select(cols)
+              .order('lesson_date', { ascending: true })
+              .order('start_time', { ascending: true })
+              .order('id', { ascending: true });
+            if (filterType === 'month' && startDate && endDate) {
+              q = q.gte('lesson_date', startDate).lte('lesson_date', endDate);
+            } else if (filterType === 'date' && selectedDate) {
+              q = q.eq('lesson_date', selectedDate);
+            }
+            return q;
+          };
+          try {
+            return await fetchAllRows(() => buildLessonQuery(true));
+          } catch (lErr) {
+            if (lErr?.code === '42703') {
+              return await fetchAllRows(() => buildLessonQuery(false));
+            }
+            throw lErr;
           }
-          return q;
-        }),
+        })(),
         fetchAllRows(() => {
           if (filterType === 'month' && startDate && endDate) {
             return supabase
@@ -142,7 +160,9 @@ export default function ReportsPage() {
   // 1. Guruhlar reytingi
   const groupStats = useMemo(() => {
     return data.groups.map(g => {
-      const groupLessons = data.lessons.filter(l => l.group_id === g.id);
+      const groupLessons = data.lessons.filter(
+        l => l.group_id === g.id && l.status !== 'cancelled' && l.status !== 'not_held'
+      );
       const lessonIds = new Set(groupLessons.map(l => l.id));
       const gAtt = data.attendance.filter(a => lessonIds.has(a.lesson_id));
       
@@ -165,6 +185,7 @@ export default function ReportsPage() {
     
     const lessonsByGroup = {};
     data.lessons.forEach(l => {
+      if (l.status === 'cancelled' || l.status === 'not_held') return;
       if (!lessonsByGroup[l.group_id]) lessonsByGroup[l.group_id] = [];
       lessonsByGroup[l.group_id].push(l);
     });
@@ -187,7 +208,10 @@ export default function ReportsPage() {
         const att = attendanceMap.get(`${les.id}:${st.id}`);
         if (att) {
           if (att.status === 'absent' || att.status === 'unexcused') {
-            totalUnexcusedHours += calculateAcademicHours(les.start_time, les.end_time, 6);
+            const lesHours = (les.para_count != null || (les.start_time && les.end_time))
+              ? getLessonPlannedHours(les)
+              : 6;
+            totalUnexcusedHours += lesHours > 0 ? lesHours : calculateAcademicHours(les.start_time, les.end_time, 6);
           } else if (att.status === 'late') {
             totalUnexcusedHours += Math.max(0, Number(att.late_hours) || 0);
           }
@@ -220,7 +244,7 @@ export default function ReportsPage() {
 
     groupsToExport.forEach(g => {
       const gLessons = data.lessons
-        .filter(l => l.group_id === g.id)
+        .filter(l => l.group_id === g.id && l.status !== 'cancelled' && l.status !== 'not_held')
         .sort((a, b) =>
           String(a.lesson_date || '').localeCompare(String(b.lesson_date || '')) ||
           String(a.start_time || '').localeCompare(String(b.start_time || '')) ||
@@ -275,7 +299,10 @@ export default function ReportsPage() {
               mark = '+';
             } else if (att.status === 'absent' || att.status === 'unexcused') {
               mark = '-';
-              missedHours += calculateAcademicHours(les.start_time, les.end_time, 6);
+              const lesHours = (les.para_count != null || (les.start_time && les.end_time))
+                ? getLessonPlannedHours(les)
+                : 6;
+              missedHours += lesHours > 0 ? lesHours : calculateAcademicHours(les.start_time, les.end_time, 6);
             } else if (att.status === 'late') {
               mark = 'Kech keldi';
               missedHours += Math.max(0, Number(att.late_hours) || 0);

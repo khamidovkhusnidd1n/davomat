@@ -3,6 +3,7 @@ import { useState, useEffect } from 'react';
 import { supabase } from '@/lib/supabase';
 import Modal from '@/components/Modal/Modal';
 import { Trash2, Plus, AlertCircle } from 'lucide-react';
+import { DEFAULT_TEACHER_MAX_HOURS } from '@/lib/academicHours';
 import styles from './TeacherModal.module.css';
 
 const DEFAULT_SUBJECT_HOURS = {
@@ -29,7 +30,7 @@ export default function TeacherModal({ isOpen, onClose, teacher, academicYear, o
     phone: '',
     education_type: 'qayta_tayyorlov',
     degree: '',
-    max_hours: 120
+    max_hours: DEFAULT_TEACHER_MAX_HOURS
   });
   const [assignedSubjects, setAssignedSubjects] = useState([]); // Array of { id, subject_id, new_subject_name, allocated_hours, completed_hours }
   const [allSubjects, setAllSubjects] = useState([]);
@@ -46,7 +47,7 @@ export default function TeacherModal({ isOpen, onClose, teacher, academicYear, o
           phone: teacher.phone || '',
           education_type: teacher.education_type || 'qayta_tayyorlov',
           degree: teacher.degree || '',
-          max_hours: teacher.max_hours ?? 120
+          max_hours: teacher.max_hours ?? DEFAULT_TEACHER_MAX_HOURS
         });
         // Map existing subjects
         const subjectsList = teacher.teacher_subjects?.map(ts => ({
@@ -77,7 +78,7 @@ export default function TeacherModal({ isOpen, onClose, teacher, academicYear, o
           phone: '',
           education_type: 'qayta_tayyorlov',
           degree: '',
-          max_hours: 120
+          max_hours: DEFAULT_TEACHER_MAX_HOURS
         });
         setAssignedSubjects([
           {

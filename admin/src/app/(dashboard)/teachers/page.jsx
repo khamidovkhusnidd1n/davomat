@@ -8,17 +8,15 @@ import TeacherModal from './TeacherModal';
 import ExcelHistoricalImport from '@/components/ExcelHistoricalImport/ExcelHistoricalImport';
 import TeacherAnalyticsModal from './TeacherAnalyticsModal';
 import {
-  calculateAcademicHours,
-  isLessonDeducted,
-  isLessonInAcademicYear,
   DEFAULT_TEACHER_MAX_HOURS,
+  getCurrentAcademicYear,
 } from '@/lib/academicHours';
-import { fetchAllRows } from '@/lib/supabasePagination';
 import styles from './page.module.css';
 
 export default function TeachersPage() {
   const [teachers, setTeachers] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState('');
   const [search, setSearch] = useState('');
   const [filterType, setFilterType] = useState('all');
   const [showImport, setShowImport] = useState(false);
@@ -29,7 +27,7 @@ export default function TeachersPage() {
   const [selectedTeacher, setSelectedTeacher] = useState(null);
   const [expandedId, setExpandedId] = useState(null);
   const [userRole, setUserRole] = useState(null);
-  const [academicYear, setAcademicYear] = useState('2025-2026');
+  const [academicYear, setAcademicYear] = useState(() => getCurrentAcademicYear());
   const [viewMode, setViewMode] = useState('cards'); // 'cards' or 'table'
 
   useEffect(() => {
@@ -39,105 +37,40 @@ export default function TeachersPage() {
   async function fetchData(silent = false) {
     try {
       if (!silent) setLoading(true);
-      const { data: { user } } = await supabase.auth.getUser();
+      setFetchError('');
+      const [{ data: { user } }, { data: { session } }] = await Promise.all([
+        supabase.auth.getUser(),
+        supabase.auth.getSession(),
+      ]);
+
       if (user) {
         const { data: ud } = await supabase.from('users').select('role').eq('id', user.id).single();
         if (ud) setUserRole(ud.role);
       }
 
-      const { data, error } = await supabase
-        .from('teachers')
-        .select(`
-          id,
-          full_name,
-          phone,
-          education_type,
-          degree,
-          max_hours,
-          teacher_subjects(
-            id,
-            allocated_hours,
-            completed_hours,
-            academic_year,
-            allocated_theory_hours,
-            allocated_practice_hours,
-            completed_theory_hours,
-            completed_practice_hours,
-            subjects(id, name)
-          )
-        `)
-        .order('full_name');
-
-      if (error) throw error;
-
-      // Fetch all lessons once (paginated) to eliminate N+1 queries
-      const allLessons = await fetchAllRows(() =>
-        supabase
-          .from('lessons')
-          .select('teacher_id, lesson_date, start_time, end_time, subject_id, lesson_type')
-          .not('teacher_id', 'is', null)
-      );
-
-      const lessonsByTeacher = new Map();
-      for (const l of allLessons) {
-        if (!lessonsByTeacher.has(l.teacher_id)) {
-          lessonsByTeacher.set(l.teacher_id, []);
-        }
-        lessonsByTeacher.get(l.teacher_id).push(l);
+      const token = session?.access_token;
+      if (!token) {
+        setTeachers([]);
+        return;
       }
 
-      const teachersWithStats = (data || []).map((t) => {
-        const lesData = lessonsByTeacher.get(t.id) || [];
+      const res = await fetch(
+        `/api/teachers/workload?academicYear=${encodeURIComponent(academicYear)}`,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: 'no-store',
+        }
+      );
 
-        // Filter teacher_subjects by academic year
-        const rawSubjectsThisYear = t.teacher_subjects?.filter(ts => ts.academic_year === academicYear) || [];
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json.error || "O'qituvchilar yuklamasini yuklashda xatolik");
+      }
 
-        // Soat faqat dars boshlanganidan 1 soat o'tgach va joriy o'quv yili doirasida ayriladi
-        const pastLessons = lesData.filter(
-          l => isLessonDeducted(l.lesson_date, l.start_time) && isLessonInAcademicYear(l.lesson_date, academicYear)
-        );
-
-        const subjectsThisYear = rawSubjectsThisYear.map(ts => {
-          const subPastLessons = pastLessons.filter(l => l.subject_id === ts.subjects?.id);
-
-          const dynamicTheory = subPastLessons
-            .filter(l => l.lesson_type === 'theory')
-            .reduce((sum, l) => sum + calculateAcademicHours(l.start_time, l.end_time), 0);
-
-          const dynamicPractice = subPastLessons
-            .filter(l => l.lesson_type === 'practice' || l.lesson_type === 'field')
-            .reduce((sum, l) => sum + calculateAcademicHours(l.start_time, l.end_time), 0);
-
-          const totalTheory = (ts.completed_theory_hours || 0) + dynamicTheory;
-          const totalPractice = (ts.completed_practice_hours || 0) + dynamicPractice;
-          const hasSplitManual = (ts.completed_theory_hours || 0) + (ts.completed_practice_hours || 0) > 0;
-          const totalCompleted = hasSplitManual
-            ? totalTheory + totalPractice
-            : (ts.completed_hours || 0) + dynamicTheory + dynamicPractice;
-
-          return {
-            ...ts,
-            total_theory_completed: totalTheory,
-            total_practice_completed: totalPractice,
-            total_completed: totalCompleted
-          };
-        });
-
-        const completedHours = subjectsThisYear.reduce((sum, ts) => sum + ts.total_completed, 0);
-        const maxLimit = t.max_hours || DEFAULT_TEACHER_MAX_HOURS;
-
-        return {
-          ...t,
-          teacher_subjects: subjectsThisYear,
-          completed_hours: completedHours,
-          total_allocated: maxLimit,
-          remaining_hours: maxLimit - completedHours,
-        };
-      });
-
-      setTeachers(teachersWithStats);
+      setTeachers(json.teachers || []);
     } catch (err) {
       console.error(err);
+      setFetchError(err.message || "Ma'lumotlarni yuklashda xatolik");
     } finally {
       setLoading(false);
     }
@@ -155,19 +88,30 @@ export default function TeachersPage() {
   };
 
   const handleExportExcel = () => {
-    const dataToExport = filtered.map((t, idx) => ({
-      "№": idx + 1,
-      "O'qituvchi": t.full_name,
-      "Ilmiy daraja": t.degree || 'Kiritilmagan',
-      "Ta'lim turi": (t.education_type || '').split(',').map(s => s.trim()).flatMap(type => type === 'ikkalasi' ? ['Qayta tayyorlov', 'Malaka oshirish'] : [type === 'otm' ? 'OTM' : type === 'malaka_oshirish' ? 'Malaka oshirish' : 'Qayta tayyorlov']).join(', '),
-      "Telefon": t.phone || 'Kiritilmagan',
-      "Yillik limit soati": t.max_hours || 120,
-      "Nazariy (O'tilgan/Guruh rejasi)": `${t.teacher_subjects.reduce((sum, ts) => sum + (ts.total_theory_completed || 0), 0)} / ${t.teacher_subjects.reduce((sum, ts) => sum + (ts.allocated_theory_hours || 0), 0)}`,
-      "Amaliy (O'tilgan/Guruh rejasi)": `${t.teacher_subjects.reduce((sum, ts) => sum + (ts.total_practice_completed || 0), 0)} / ${t.teacher_subjects.reduce((sum, ts) => sum + (ts.allocated_practice_hours || 0), 0)}`,
-      "Jami O'tildi": t.completed_hours,
-      "Limitdan Qoldiq": Math.abs(t.remaining_hours) + (t.remaining_hours < 0 ? ' (Oshib ketgan)' : ''),
-      "Bajarilishi (%)": (t.max_hours || 120) > 0 ? Math.min(100, Math.round((t.completed_hours / (t.max_hours || 120)) * 100)) : 0
-    }));
+    const dataToExport = filtered.map((t, idx) => {
+      const annualLimit = t.annual_limit || DEFAULT_TEACHER_MAX_HOURS;
+      const actualTaught = t.actual_taught_hours ?? 0;
+      const manualPrior = t.manual_prior_hours ?? 0;
+      const systemTaught = t.system_taught_hours ?? 0;
+      const remainingLimit = t.remaining_limit ?? (annualLimit - actualTaught);
+      const overLimit = t.over_limit_hours ?? Math.max(0, actualTaught - annualLimit);
+      const pct = t.completion_percent ?? (annualLimit > 0 ? Number(((actualTaught / annualLimit) * 100).toFixed(1)) : 0);
+
+      return {
+        "№": idx + 1,
+        "O'qituvchi": t.full_name,
+        "Ilmiy daraja": t.degree || 'Kiritilmagan',
+        "Ta'lim turi": (t.education_type || '').split(',').map(s => s.trim()).flatMap(type => type === 'ikkalasi' ? ['Qayta tayyorlov', 'Malaka oshirish'] : [type === 'otm' ? 'OTM' : type === 'malaka_oshirish' ? 'Malaka oshirish' : 'Qayta tayyorlov']).join(', '),
+        "Telefon": t.phone || 'Kiritilmagan',
+        "Yillik limit": annualLimit,
+        "Avvalgi qo'lda soatlar": manualPrior,
+        "Tizimda o'tilgan soatlar": systemTaught,
+        "Amalda o'tilgan jami": actualTaught,
+        "Qolgan yillik limit": remainingLimit > 0 ? remainingLimit : 0,
+        "Limitdan oshgan soat": overLimit,
+        "Bajarilishi (%)": pct,
+      };
+    });
 
     const worksheet = XLSX.utils.json_to_sheet(dataToExport);
     const workbook = XLSX.utils.book_new();
@@ -234,6 +178,7 @@ export default function TeachersPage() {
             <option value="2024-2025">2024-2025</option>
             <option value="2025-2026">2025-2026</option>
             <option value="2026-2027">2026-2027</option>
+            <option value="2027-2028">2027-2028</option>
           </select>
         </div>
         <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center', flexWrap: 'wrap' }}>
@@ -309,6 +254,13 @@ export default function TeachersPage() {
         </div>
       </div>
 
+      {fetchError && (
+        <div style={{ padding: '12px 16px', borderRadius: '8px', background: 'var(--error-light)', color: 'var(--error)', marginBottom: '12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <span>{fetchError}</span>
+          <button type="button" className="btn btn-secondary" onClick={() => fetchData()}>Qayta yuklash</button>
+        </div>
+      )}
+
       {/* Teacher Cards */}
       {loading ? (
         <div className={styles.loading}>Yuklanmoqda...</div>
@@ -330,10 +282,16 @@ export default function TeachersPage() {
         <div className={styles.cardsGrid}>
           {filtered.map(teacher => {
             const isExpanded = expandedId === teacher.id;
-            const targetHours = teacher.total_allocated > 0 ? teacher.total_allocated : (teacher.max_hours || 120);
-            const pct = targetHours > 0 
-              ? Math.min(100, Math.round((teacher.completed_hours / targetHours) * 100)) 
-              : 0;
+            const annualLimit = teacher.annual_limit || teacher.max_hours || DEFAULT_TEACHER_MAX_HOURS;
+            const actualTaught = teacher.actual_taught_hours ?? teacher.completed_hours ?? 0;
+            const manualPrior = teacher.manual_prior_hours ?? 0;
+            const systemTaught = teacher.system_taught_hours ?? 0;
+            const remainingLimit = teacher.remaining_limit ?? (annualLimit - actualTaught);
+            const overLimit = teacher.over_limit_hours ?? Math.max(0, actualTaught - annualLimit);
+            const pct = teacher.completion_percent ?? (
+              annualLimit > 0 ? Number(((actualTaught / annualLimit) * 100).toFixed(1)) : 0
+            );
+            const extraSubjects = teacher.extra_taught_subjects || [];
 
             return (
               <div key={teacher.id} className={styles.teacherCard}>
@@ -378,7 +336,7 @@ export default function TeachersPage() {
                         setAnalyticsTeacher(teacher);
                         setShowAnalyticsModal(true);
                       }}
-                      title="Tahlil (Guruhlar kesimida)"
+                      title="Tahlil (Guruhlar va tranzaksiyalar)"
                       style={{ color: '#3b82f6', marginLeft: '4px' }}
                     >
                       <BarChart2 size={16} />
@@ -408,27 +366,34 @@ export default function TeachersPage() {
                 {/* Progress Bar */}
                 <div className={styles.progressSection}>
                   <div className={styles.progressInfo}>
-                    <span>{teacher.completed_hours} soat o'tildi</span>
-                    <span>Yillik Limit: {teacher.total_allocated} soat</span>
+                    <span>Amalda o'tilgan: <strong>{actualTaught} soat</strong></span>
+                    <span>Yillik limit: <strong>{annualLimit} soat</strong></span>
                   </div>
+                  {manualPrior > 0 && (
+                    <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)', marginBottom: '4px' }}>
+                      Avvalgi qo'lda: {manualPrior} s + Tizimda o'tilgan: {systemTaught} s
+                    </div>
+                  )}
                   <div className={styles.progressBar}>
                     <div
                       className={styles.progressFill}
                       style={{
                         width: `${Math.min(100, pct)}%`,
-                        background: teacher.completed_hours > teacher.total_allocated ? '#ef4444' : pct >= 90 ? '#ef4444' : pct >= 60 ? '#f59e0b' : '#22c55e'
+                        background: overLimit > 0 ? '#ef4444' : pct >= 90 ? '#ef4444' : pct >= 60 ? '#f59e0b' : '#22c55e'
                       }}
                     />
                   </div>
                   <div className={styles.progressPct}>
-                    {pct}% — {teacher.remaining_hours < 0 ? 'Oshib ketilgan:' : 'Qoldiq:'} {Math.abs(teacher.remaining_hours)} soat
+                    {pct}% — {overLimit > 0
+                      ? `Limitdan oshgan: +${overLimit} soat`
+                      : `Qolgan yillik limit: ${remainingLimit} soat`}
                   </div>
                 </div>
 
                 {/* Expanded: Subject breakdown */}
                 {isExpanded && (
                   <div className={styles.subjectsTable}>
-                    {teacher.teacher_subjects.length === 0 ? (
+                    {teacher.teacher_subjects.length === 0 && extraSubjects.length === 0 ? (
                       <p className={styles.noSubjects}>Bu o'quv yili uchun fan biriktirilmagan</p>
                     ) : (
                       <table>
@@ -449,11 +414,31 @@ export default function TeachersPage() {
                               <td>{ts.total_completed || 0} / {(ts.allocated_theory_hours || 0) + (ts.allocated_practice_hours || 0)} soat</td>
                             </tr>
                           ))}
+                          {extraSubjects.map((es, idx) => (
+                            <tr key={`extra-${es.subjectId || idx}`}>
+                              <td>{es.subjectName} <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>(rejasiz)</span></td>
+                              <td>{es.theory || 0} / 0 soat</td>
+                              <td>{es.practice || 0} / 0 soat</td>
+                              <td>{es.hours || 0} / 0 soat</td>
+                            </tr>
+                          ))}
                           <tr className={styles.totalRow}>
                             <td><strong>Jami</strong></td>
-                            <td><strong>{teacher.teacher_subjects.reduce((sum, ts) => sum + (ts.total_theory_completed || 0), 0)} / {teacher.teacher_subjects.reduce((sum, ts) => sum + (ts.allocated_theory_hours || 0), 0)} soat</strong></td>
-                            <td><strong>{teacher.teacher_subjects.reduce((sum, ts) => sum + (ts.total_practice_completed || 0), 0)} / {teacher.teacher_subjects.reduce((sum, ts) => sum + (ts.allocated_practice_hours || 0), 0)} soat</strong></td>
-                            <td><strong>{teacher.completed_hours} / {teacher.total_allocated} soat</strong></td>
+                            <td>
+                              <strong>
+                                {teacher.teacher_subjects.reduce((sum, ts) => sum + (ts.total_theory_completed || 0), 0) + extraSubjects.reduce((s, e) => s + (e.theory || 0), 0)}
+                                {' / '}
+                                {teacher.teacher_subjects.reduce((sum, ts) => sum + (ts.allocated_theory_hours || 0), 0)} soat
+                              </strong>
+                            </td>
+                            <td>
+                              <strong>
+                                {teacher.teacher_subjects.reduce((sum, ts) => sum + (ts.total_practice_completed || 0), 0) + extraSubjects.reduce((s, e) => s + (e.practice || 0), 0)}
+                                {' / '}
+                                {teacher.teacher_subjects.reduce((sum, ts) => sum + (ts.allocated_practice_hours || 0), 0)} soat
+                              </strong>
+                            </td>
+                            <td><strong>{actualTaught} / {annualLimit} soat</strong></td>
                           </tr>
                         </tbody>
                       </table>
@@ -477,18 +462,23 @@ export default function TeachersPage() {
                   <th>Yillik limit</th>
                   <th>Nazariy (O'tilgan/Reja)</th>
                   <th>Amaliy (O'tilgan/Reja)</th>
-                  <th>Jami (O'tilgan/Reja)</th>
-                  <th>Qoldiq limit</th>
+                  <th>Amalda o'tilgan</th>
+                  <th>Qolgan limit</th>
                   <th>Bajarilishi (%)</th>
                   <th>Amal</th>
                 </tr>
               </thead>
               <tbody>
                 {filtered.map((teacher, idx) => {
-                  const targetHours = teacher.total_allocated > 0 ? teacher.total_allocated : (teacher.max_hours || DEFAULT_TEACHER_MAX_HOURS);
-                  const pct = targetHours > 0
-                    ? Math.min(100, Math.round((teacher.completed_hours / targetHours) * 100))
-                    : 0;
+                  const annualLimit = teacher.annual_limit || teacher.max_hours || DEFAULT_TEACHER_MAX_HOURS;
+                  const actualTaught = teacher.actual_taught_hours ?? teacher.completed_hours ?? 0;
+                  const remainingLimit = teacher.remaining_limit ?? (annualLimit - actualTaught);
+                  const overLimit = teacher.over_limit_hours ?? Math.max(0, actualTaught - annualLimit);
+                  const pct = teacher.completion_percent ?? (
+                    annualLimit > 0 ? Number(((actualTaught / annualLimit) * 100).toFixed(1)) : 0
+                  );
+                  const extraSubjects = teacher.extra_taught_subjects || [];
+
                   return (
                     <tr key={teacher.id}>
                       <td>{idx + 1}</td>
@@ -512,25 +502,31 @@ export default function TeachersPage() {
                       <td style={{ maxWidth: '240px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                         {teacher.teacher_subjects.map(ts => ts.subjects?.name).filter(Boolean).join(', ') || '—'}
                       </td>
-                      <td style={{ fontWeight: '500' }}>{teacher.total_allocated} soat</td>
+                      <td style={{ fontWeight: '500' }}>{annualLimit} soat</td>
                       <td style={{ fontWeight: '600' }}>
-                        {teacher.teacher_subjects.reduce((sum, ts) => sum + (ts.total_theory_completed || 0), 0)} / {teacher.teacher_subjects.reduce((sum, ts) => sum + (ts.allocated_theory_hours || 0), 0)} soat
+                        {teacher.teacher_subjects.reduce((sum, ts) => sum + (ts.total_theory_completed || 0), 0) + extraSubjects.reduce((s, e) => s + (e.theory || 0), 0)}
+                        {' / '}
+                        {teacher.teacher_subjects.reduce((sum, ts) => sum + (ts.allocated_theory_hours || 0), 0)} soat
                       </td>
                       <td style={{ fontWeight: '600' }}>
-                        {teacher.teacher_subjects.reduce((sum, ts) => sum + (ts.total_practice_completed || 0), 0)} / {teacher.teacher_subjects.reduce((sum, ts) => sum + (ts.allocated_practice_hours || 0), 0)} soat
+                        {teacher.teacher_subjects.reduce((sum, ts) => sum + (ts.total_practice_completed || 0), 0) + extraSubjects.reduce((s, e) => s + (e.practice || 0), 0)}
+                        {' / '}
+                        {teacher.teacher_subjects.reduce((sum, ts) => sum + (ts.allocated_practice_hours || 0), 0)} soat
                       </td>
                       <td style={{ color: 'var(--primary)', fontWeight: '600' }}>
-                        {teacher.completed_hours} / {teacher.total_allocated} soat
+                        {actualTaught} soat
                       </td>
-                      <td style={{ color: teacher.remaining_hours > 0 ? '#f59e0b' : 'var(--text-muted)' }}>{teacher.remaining_hours} soat</td>
+                      <td style={{ color: overLimit > 0 ? '#ef4444' : remainingLimit > 0 ? '#16a34a' : 'var(--text-muted)', fontWeight: '600' }}>
+                        {overLimit > 0 ? `0 (+${overLimit} oshgan)` : `${remainingLimit} soat`}
+                      </td>
                       <td>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                           <div className={styles.tableProgressBar}>
                             <div
                               className={styles.tableProgressFill}
                               style={{
-                                width: `${pct}%`,
-                                background: teacher.completed_hours >= targetHours ? '#ef4444' : pct >= 90 ? '#ef4444' : pct >= 60 ? '#f59e0b' : '#22c55e',
+                                width: `${Math.min(100, pct)}%`,
+                                background: overLimit > 0 ? '#ef4444' : pct >= 90 ? '#ef4444' : pct >= 60 ? '#f59e0b' : '#22c55e',
                                 height: '100%',
                                 borderRadius: '4px'
                               }}

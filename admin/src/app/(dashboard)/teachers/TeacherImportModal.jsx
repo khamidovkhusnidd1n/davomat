@@ -4,6 +4,7 @@ import Modal from '@/components/Modal/Modal';
 import * as XLSX from 'xlsx';
 import { supabase } from '@/lib/supabase';
 import { UploadCloud, Download, AlertCircle } from 'lucide-react';
+import { DEFAULT_TEACHER_MAX_HOURS } from '@/lib/academicHours';
 import styles from './TeacherImportModal.module.css';
 
 function toSafeHours(val) {
@@ -63,18 +64,23 @@ export default function TeacherImportModal({ isOpen, onClose, onSuccess, academi
         const ws = wb.Sheets[wb.SheetNames[0]];
         const rows = XLSX.utils.sheet_to_json(ws, { defval: '' });
 
-        const parsed = rows.map((row, idx) => ({
-          rowNum: idx + 2,
-          full_name: String(row["To'liq ism"] || row["Ism"] || row["full_name"] || '').trim(),
-          phone: String(row["Telefon"] || row["phone"] || '').trim(),
-          education_type: normalizeEducationType(row["Ta'lim shakli"] || row["education_type"]),
-          subject1: String(row["Fan 1"] || row["fan1"] || '').trim(),
-          subject1_hours: toSafeHours(row["Fan 1 soat"] || row["soat1"]),
-          subject2: String(row["Fan 2"] || row["fan2"] || '').trim(),
-          subject2_hours: toSafeHours(row["Fan 2 soat"] || row["soat2"]),
-          subject3: String(row["Fan 3"] || row["fan3"] || '').trim(),
-          subject3_hours: toSafeHours(row["Fan 3 soat"] || row["soat3"]),
-        })).filter(r => r.full_name);
+        const parsed = rows.map((row, idx) => {
+          const rawLimit = row["Yillik limit"] || row["Yillik limit soati"] || row["max_hours"];
+          const parsedLimit = parseInt(rawLimit, 10);
+          return {
+            rowNum: idx + 2,
+            full_name: String(row["To'liq ism"] || row["Ism"] || row["full_name"] || '').trim(),
+            phone: String(row["Telefon"] || row["phone"] || '').trim(),
+            education_type: normalizeEducationType(row["Ta'lim shakli"] || row["education_type"]),
+            max_hours: Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : null,
+            subject1: String(row["Fan 1"] || row["fan1"] || '').trim(),
+            subject1_hours: toSafeHours(row["Fan 1 soat"] || row["soat1"]),
+            subject2: String(row["Fan 2"] || row["fan2"] || '').trim(),
+            subject2_hours: toSafeHours(row["Fan 2 soat"] || row["soat2"]),
+            subject3: String(row["Fan 3"] || row["fan3"] || '').trim(),
+            subject3_hours: toSafeHours(row["Fan 3 soat"] || row["soat3"]),
+          };
+        }).filter(r => r.full_name);
 
         if (parsed.length === 0) {
           throw new Error("Excel faylda yaroqli o'qituvchi ma'lumotlari topilmadi. Ustun nomlarini tekshiring.");
@@ -131,15 +137,17 @@ export default function TeacherImportModal({ isOpen, onClose, onSuccess, academi
 
       for (const row of preview) {
         try {
-          // 1. Create teacher
+          // 1. Create teacher (only pass max_hours if explicitly provided in Excel; otherwise DB DEFAULT 200 applies on insert and existing individual limits are preserved on update)
+          const teacherUpsertPayload = {
+            organization_id: orgId,
+            full_name: row.full_name,
+            phone: row.phone || null,
+            education_type: row.education_type,
+            ...(row.max_hours ? { max_hours: row.max_hours } : {}),
+          };
           const { data: teacher, error: tErr } = await supabase
             .from('teachers')
-            .upsert({
-              organization_id: orgId,
-              full_name: row.full_name,
-              phone: row.phone || null,
-              education_type: row.education_type,
-            }, { onConflict: 'organization_id,full_name' })
+            .upsert(teacherUpsertPayload, { onConflict: 'organization_id,full_name' })
             .select('id')
             .single();
           
@@ -214,9 +222,9 @@ export default function TeacherImportModal({ isOpen, onClose, onSuccess, academi
 
   function downloadTemplate() {
     const ws = XLSX.utils.aoa_to_sheet([
-      ["To'liq ism", "Telefon", "Ta'lim shakli", "Fan 1", "Fan 1 soat", "Fan 2", "Fan 2 soat", "Fan 3", "Fan 3 soat"],
-      ["Karimov Jasur", "+998901234567", "malaka_oshirish", "Rangtasvir", 120, "Pedagogika", 80, "", 0],
-      ["Umarova Dilnoza", "+998991234567", "qayta_tayyorlov", "Matematika", 150, "", 0, "", 0],
+      ["To'liq ism", "Telefon", "Ta'lim shakli", "Yillik limit", "Fan 1", "Fan 1 soat", "Fan 2", "Fan 2 soat", "Fan 3", "Fan 3 soat"],
+      ["Karimov Jasur", "+998901234567", "malaka_oshirish", DEFAULT_TEACHER_MAX_HOURS, "Rangtasvir", 120, "Pedagogika", 80, "", 0],
+      ["Umarova Dilnoza", "+998991234567", "qayta_tayyorlov", DEFAULT_TEACHER_MAX_HOURS, "Matematika", 150, "", 0, "", 0],
     ]);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "O'qituvchilar");
@@ -276,6 +284,7 @@ export default function TeacherImportModal({ isOpen, onClose, onSuccess, academi
               <li><code>To'liq ism</code> — o'qituvchi ism-sharifi</li>
               <li><code>Telefon</code> — aloqa raqami</li>
               <li><code>Ta'lim shakli</code> — <code>malaka_oshirish</code>, <code>qayta_tayyorlov</code>, <code>otm</code> yoki <code>ikkalasi</code></li>
+              <li><code>Yillik limit</code> — ixtiyoriy (bo'sh qolsa standart {DEFAULT_TEACHER_MAX_HOURS} soat)</li>
               <li><code>Fan 1</code>, <code>Fan 1 soat</code>, <code>Fan 2</code>, <code>Fan 2 soat</code>, <code>Fan 3</code>, <code>Fan 3 soat</code></li>
             </ul>
           </div>

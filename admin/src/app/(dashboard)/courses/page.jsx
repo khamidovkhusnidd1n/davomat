@@ -2,7 +2,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import { supabase } from '@/lib/supabase';
 import { Clock, Users, BookOpen, TrendingUp, CheckCircle } from 'lucide-react';
-import { calculateAcademicHours, isLessonDeducted } from '@/lib/academicHours';
+import { getCompletedParasForLesson, getLessonDeductedHours } from '@/lib/academicHours';
 import { fetchAllRows } from '@/lib/supabasePagination';
 import styles from './page.module.css';
 
@@ -21,14 +21,30 @@ export default function CourseMonitorPage() {
     setLoading(true);
     setError('');
     try {
+      const fetchLessonsSafe = async () => {
+        try {
+          return await fetchAllRows(() =>
+            supabase
+              .from('lessons')
+              .select('id, group_id, lesson_date, start_time, end_time, status, para_count, cancelled_paras')
+              .order('lesson_date', { ascending: true })
+          );
+        } catch (lErr) {
+          if (lErr?.code === '42703') {
+            return await fetchAllRows(() =>
+              supabase
+                .from('lessons')
+                .select('id, group_id, lesson_date, start_time, end_time')
+                .order('lesson_date', { ascending: true })
+            );
+          }
+          throw lErr;
+        }
+      };
+
       const [gData, lData, sData] = await Promise.all([
         fetchAllRows(() => supabase.from('groups').select('*').order('name')),
-        fetchAllRows(() =>
-          supabase
-            .from('lessons')
-            .select('id, group_id, lesson_date, start_time, end_time')
-            .order('lesson_date', { ascending: true })
-        ),
+        fetchLessonsSafe(),
         fetchAllRows(() => supabase.from('students').select('id, group_id').eq('status', 'active')),
       ]);
 
@@ -45,12 +61,15 @@ export default function CourseMonitorPage() {
 
   const courseStats = useMemo(() => {
     return groups.map(g => {
-      const gLessons = lessons.filter(l => l.group_id === g.id);
-      const deductedLessons = gLessons.filter(l => isLessonDeducted(l.lesson_date, l.start_time));
+      const gLessons = lessons.filter(
+        l => l.group_id === g.id && l.status !== 'cancelled' && l.status !== 'not_held'
+      );
+      const nowMs = Date.now();
+      const deductedLessons = gLessons.filter(l => getCompletedParasForLesson(l, nowMs) > 0);
       const gStudents = students.filter(s => s.group_id === g.id);
 
-      let completedHours = deductedLessons.reduce(
-        (sum, l) => sum + calculateAcademicHours(l.start_time, l.end_time),
+      let completedHours = gLessons.reduce(
+        (sum, l) => sum + getLessonDeductedHours(l, nowMs),
         0
       );
       const totalHours = g.total_hours || 0;

@@ -3,18 +3,15 @@ import { useState, useEffect, useMemo } from 'react';
 import { supabase } from '@/lib/supabase';
 import { Download, Search } from 'lucide-react';
 import * as XLSX from 'xlsx';
-import {
-  calculateAcademicHours,
-  isLessonDeducted,
-  getManualSubjectHours,
-} from '@/lib/academicHours';
-import { fetchAllRows } from '@/lib/supabasePagination';
+import { DEFAULT_TEACHER_MAX_HOURS, getCurrentAcademicYear } from '@/lib/academicHours';
 import { sanitizeExcelText } from '@/lib/exportUtils';
 import styles from './page.module.css';
 
 export default function TeacherAnalyticsTab() {
   const [data, setData] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [academicYear, setAcademicYear] = useState(() => getCurrentAcademicYear());
   const [search, setSearch] = useState('');
   const [filterSubject, setFilterSubject] = useState('all');
   const [filterGroup, setFilterGroup] = useState('all');
@@ -23,117 +20,91 @@ export default function TeacherAnalyticsTab() {
 
   useEffect(() => {
     fetchAnalytics();
-  }, []);
+  }, [academicYear]);
 
   async function fetchAnalytics() {
     setLoading(true);
+    setError('');
     try {
-      const [teachers, lessons] = await Promise.all([
-        fetchAllRows(() =>
-          supabase.from('teachers').select(`
-            id, full_name,
-            teacher_subjects (
-              subject_id,
-              completed_hours,
-              completed_theory_hours,
-              completed_practice_hours,
-              subjects ( name )
-            )
-          `)
-        ),
-        fetchAllRows(() =>
-          supabase.from('lessons').select(`
-            id, teacher_id, subject_id, group_id, lesson_date, start_time, end_time,
-            subjects ( name ),
-            groups ( name )
-          `)
-        ),
-      ]);
+      const { data: { session } } = await supabase.auth.getSession();
+      const token = session?.access_token;
+      if (!token) throw new Error('Sessiya topilmadi');
 
-      const passedLessons = lessons.filter(l => isLessonDeducted(l.lesson_date, l.start_time));
+      const res = await fetch(
+        `/api/teachers/workload?academicYear=${encodeURIComponent(academicYear)}&includeDetails=true`,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: 'no-store',
+        }
+      );
 
-      // Build the hierarchical data: Teacher -> Subject -> Group -> Hours
-      const analyticsMap = {};
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "O'qituvchilar tahlilini yuklashda xatolik");
+
       const subSet = new Set();
       const grpSet = new Set();
 
-      teachers.forEach(t => {
-        analyticsMap[t.id] = {
-          teacherId: t.id,
-          teacherName: t.full_name,
-          subjects: {},
-          totalHours: 0
-        };
+      const flatData = (json.teachers || [])
+        .map((t) => {
+          const subjects = {};
 
-        // Add manual base hours across academic years without overwriting
-        t.teacher_subjects?.forEach(ts => {
-          if (!ts.subject_id) return;
-          const subName = ts.subjects?.name || "Noma'lum fan";
-          subSet.add(subName);
+          (t.subjectBreakdown || []).forEach((sub) => {
+            const subName = sub.subjectName || "Noma'lum fan";
+            const groups = {};
+            let subHours = 0;
 
-          const baseHours = getManualSubjectHours(ts);
-          if (baseHours > 0) {
-            if (!analyticsMap[t.id].subjects[ts.subject_id]) {
-              analyticsMap[t.id].subjects[ts.subject_id] = {
+            Object.values(sub.educationTypes || {}).forEach((edObj) => {
+              Object.values(edObj.groups || {}).forEach((grp) => {
+                if (grp.hours > 0) {
+                  subSet.add(subName);
+                  grpSet.add(grp.groupName);
+                  groups[grp.groupId] = {
+                    groupName: grp.groupName,
+                    hours: grp.hours,
+                  };
+                  subHours += grp.hours;
+                }
+              });
+            });
+
+            if (sub.manualBase > 0) {
+              subSet.add(subName);
+              grpSet.add('Avvalgi kiritilgan soatlar');
+              groups['base'] = {
+                groupName: 'Avvalgi kiritilgan soatlar',
+                hours: sub.manualBase,
+              };
+              subHours += sub.manualBase;
+            }
+
+            if (Object.keys(groups).length > 0) {
+              subjects[sub.subjectId] = {
                 subjectName: subName,
-                groups: {},
-                subjectTotal: 0
+                groups,
+                subjectTotal: subHours,
               };
             }
-            grpSet.add('Guruhsiz (Eski qoldiq)');
-            if (analyticsMap[t.id].subjects[ts.subject_id].groups['base']) {
-              analyticsMap[t.id].subjects[ts.subject_id].groups['base'].hours += baseHours;
-            } else {
-              analyticsMap[t.id].subjects[ts.subject_id].groups['base'] = {
-                groupName: 'Guruhsiz (Eski qoldiq)',
-                hours: baseHours
-              };
-            }
-            analyticsMap[t.id].subjects[ts.subject_id].subjectTotal += baseHours;
-            analyticsMap[t.id].totalHours += baseHours;
-          }
-        });
-      });
+          });
 
-      // Process real lessons
-      passedLessons.forEach(l => {
-        if (!l.teacher_id || !l.subject_id) return;
+          const annualLimit = t.annual_limit || DEFAULT_TEACHER_MAX_HOURS;
+          const totalHours = t.actual_taught_hours ?? 0;
 
-        const tId = l.teacher_id;
-        const sId = l.subject_id;
-        const gId = l.group_id || 'unknown';
-        const subName = l.subjects?.name || "Noma'lum fan";
-        const grpName = l.groups?.name || "Noma'lum guruh";
-
-        subSet.add(subName);
-        grpSet.add(grpName);
-
-        if (!analyticsMap[tId]) return;
-
-        if (!analyticsMap[tId].subjects[sId]) {
-          analyticsMap[tId].subjects[sId] = {
-            subjectName: subName,
-            groups: {},
-            subjectTotal: 0
+          return {
+            teacherId: t.id,
+            teacherName: t.full_name,
+            annualLimit,
+            manualPriorHours: t.manual_prior_hours ?? 0,
+            systemTaughtHours: t.system_taught_hours ?? 0,
+            totalHours,
+            remainingLimit: t.remaining_limit ?? (annualLimit - totalHours),
+            overLimitHours: t.over_limit_hours ?? Math.max(0, totalHours - annualLimit),
+            completionPercent: t.completion_percent ?? (
+              annualLimit > 0 ? Number(((totalHours / annualLimit) * 100).toFixed(1)) : 0
+            ),
+            subjects,
           };
-        }
-
-        if (!analyticsMap[tId].subjects[sId].groups[gId]) {
-          analyticsMap[tId].subjects[sId].groups[gId] = {
-            groupName: grpName,
-            hours: 0
-          };
-        }
-
-        const lessonHours = calculateAcademicHours(l.start_time, l.end_time);
-
-        analyticsMap[tId].subjects[sId].groups[gId].hours += lessonHours;
-        analyticsMap[tId].subjects[sId].subjectTotal += lessonHours;
-        analyticsMap[tId].totalHours += lessonHours;
-      });
-
-      const flatData = Object.values(analyticsMap)
-        .filter(t => t.totalHours > 0)
+        })
+        .filter((t) => t.totalHours > 0)
         .sort((a, b) => b.totalHours - a.totalHours);
 
       setUniqueSubjects(Array.from(subSet).sort());
@@ -141,7 +112,7 @@ export default function TeacherAnalyticsTab() {
       setData(flatData);
     } catch (err) {
       console.error(err);
-      alert('Xatolik yuz berdi');
+      setError(err.message || 'Xatolik yuz berdi');
     } finally {
       setLoading(false);
     }
@@ -150,8 +121,8 @@ export default function TeacherAnalyticsTab() {
   const filteredData = useMemo(() => {
     const searchLower = search.toLowerCase();
     return data
-      .filter(t => t.teacherName.toLowerCase().includes(searchLower))
-      .map(t => {
+      .filter((t) => t.teacherName.toLowerCase().includes(searchLower))
+      .map((t) => {
         const filteredSubjects = {};
         let filteredTotal = 0;
 
@@ -170,7 +141,7 @@ export default function TeacherAnalyticsTab() {
             filteredSubjects[subId] = {
               ...sub,
               groups: filteredGroups,
-              subjectTotal: subTotal
+              subjectTotal: subTotal,
             };
             filteredTotal += subTotal;
           }
@@ -179,30 +150,40 @@ export default function TeacherAnalyticsTab() {
         return {
           ...t,
           subjects: filteredSubjects,
-          totalHours: filteredTotal
+          filteredHours: filteredTotal,
         };
       })
-      .filter(t => Object.keys(t.subjects).length > 0);
+      .filter((t) => Object.keys(t.subjects).length > 0);
   }, [data, search, filterSubject, filterGroup]);
 
   const exportToExcel = () => {
     const exportData = [];
-    filteredData.forEach(t => {
-      Object.values(t.subjects).forEach(sub => {
-        Object.values(sub.groups).forEach(grp => {
+    filteredData.forEach((t) => {
+      Object.values(t.subjects).forEach((sub) => {
+        Object.values(sub.groups).forEach((grp) => {
           exportData.push({
             "O'qituvchi F.I.Sh": sanitizeExcelText(t.teacherName),
             "Fan": sanitizeExcelText(sub.subjectName),
             "Guruh": sanitizeExcelText(grp.groupName),
-            "O'tilgan soat": grp.hours
+            "O'tilgan soat": grp.hours,
+            "Yillik limit": '',
+            "Amalda o'tilgan jami": '',
+            "Qolgan yillik limit": '',
+            "Limitdan oshgan": '',
+            "Bajarilishi (%)": '',
           });
         });
       });
       exportData.push({
         "O'qituvchi F.I.Sh": sanitizeExcelText(t.teacherName + ' (JAMI)'),
-        "Fan": '',
+        "Fan": `O'quv yili: ${academicYear}`,
         "Guruh": '',
-        "O'tilgan soat": t.totalHours
+        "O'tilgan soat": t.filteredHours,
+        "Yillik limit": t.annualLimit,
+        "Amalda o'tilgan jami": t.totalHours,
+        "Qolgan yillik limit": t.remainingLimit > 0 ? t.remainingLimit : 0,
+        "Limitdan oshgan": t.overLimitHours,
+        "Bajarilishi (%)": t.completionPercent,
       });
     });
 
@@ -210,17 +191,15 @@ export default function TeacherAnalyticsTab() {
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, "O'qituvchilar Tahlili");
 
-    const max_len = [30, 25, 20, 15];
-    worksheet['!cols'] = max_len.map(w => ({ wch: w }));
-
-    XLSX.writeFile(workbook, "Oqituvchilar_Jami_Tahlil.xlsx");
+    worksheet['!cols'] = [30, 26, 22, 14, 14, 18, 18, 16, 15].map((w) => ({ wch: w }));
+    XLSX.writeFile(workbook, `Oqituvchilar_Jami_Tahlil_${academicYear}.xlsx`);
   };
 
   if (loading) return <div style={{ padding: '2rem', textAlign: 'center' }}>Yuklanmoqda...</div>;
 
   return (
     <div style={{ marginTop: '20px' }}>
-      <div style={{ display: 'flex', gap: '15px', marginBottom: '20px', flexWrap: 'wrap' }}>
+      <div style={{ display: 'flex', gap: '12px', marginBottom: '20px', flexWrap: 'wrap', alignItems: 'center' }}>
         <div className={styles.searchWrapper}>
           <Search size={18} className={styles.searchIcon} />
           <input
@@ -228,53 +207,76 @@ export default function TeacherAnalyticsTab() {
             className="input"
             placeholder="O'qituvchi izlash..."
             value={search}
-            onChange={e => setSearch(e.target.value)}
+            onChange={(e) => setSearch(e.target.value)}
           />
         </div>
-        <select className="input" value={filterSubject} onChange={e => setFilterSubject(e.target.value)}>
-          <option value="all">Barcha fanlar</option>
-          {uniqueSubjects.map(s => <option key={s} value={s}>{s}</option>)}
+        <select
+          className="input"
+          style={{ width: 'auto', minWidth: '130px' }}
+          value={academicYear}
+          onChange={(e) => setAcademicYear(e.target.value)}
+        >
+          <option value="2024-2025">2024-2025</option>
+          <option value="2025-2026">2025-2026</option>
+          <option value="2026-2027">2026-2027</option>
+          <option value="2027-2028">2027-2028</option>
         </select>
-        <select className="input" value={filterGroup} onChange={e => setFilterGroup(e.target.value)}>
+        <select className="input" style={{ width: 'auto', minWidth: '170px' }} value={filterSubject} onChange={(e) => setFilterSubject(e.target.value)}>
+          <option value="all">Barcha fanlar</option>
+          {uniqueSubjects.map((s) => <option key={s} value={s}>{s}</option>)}
+        </select>
+        <select className="input" style={{ width: 'auto', minWidth: '170px' }} value={filterGroup} onChange={(e) => setFilterGroup(e.target.value)}>
           <option value="all">Barcha guruhlar</option>
-          {uniqueGroups.map(g => <option key={g} value={g}>{g}</option>)}
+          {uniqueGroups.map((g) => <option key={g} value={g}>{g}</option>)}
         </select>
         <button className="btn btn-primary" onClick={exportToExcel} style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           <Download size={16} /> Excelga yuklash
         </button>
       </div>
 
+      {error && (
+        <div style={{ marginBottom: '16px', padding: '12px 16px', borderRadius: '8px', background: 'var(--error-light)', color: 'var(--error)' }}>
+          {error}
+        </div>
+      )}
+
       <div className={styles.tableContainer}>
         <table className={styles.table}>
           <thead>
             <tr>
-              <th>O'qituvchi F.I.Sh</th>
+              <th>O'qituvchi va yillik yuklama</th>
               <th>Fan nomi</th>
               <th>Guruh nomi</th>
               <th style={{ textAlign: 'center' }}>O'tilgan soat</th>
             </tr>
           </thead>
           <tbody>
-            {filteredData.map(t => {
+            {filteredData.map((t) => {
               const subs = Object.values(t.subjects);
               const rows = [];
-              subs.forEach(sub => {
-                const grps = Object.values(sub.groups);
-                grps.forEach(grp => {
+              subs.forEach((sub) => {
+                Object.values(sub.groups).forEach((grp) => {
                   rows.push({
                     subName: sub.subjectName,
                     grpName: grp.groupName,
-                    hours: grp.hours
+                    hours: grp.hours,
                   });
                 });
               });
 
               return (
                 <tr key={t.teacherId}>
-                  <td style={{ fontWeight: 'bold' }}>
-                    {t.teacherName}
-                    <br />
-                    <span style={{ fontSize: '0.8rem', color: 'var(--primary)' }}>Jami soat: {t.totalHours}</span>
+                  <td style={{ fontWeight: 'bold', verticalAlign: 'top' }}>
+                    <div>{t.teacherName}</div>
+                    <div style={{ fontSize: '0.8rem', fontWeight: 'normal', color: 'var(--text-secondary)', marginTop: '4px', lineHeight: 1.5 }}>
+                      <div>Limit: <strong>{t.annualLimit} soat</strong></div>
+                      <div style={{ color: 'var(--primary)' }}>Amalda o'tilgan: <strong>{t.totalHours} soat</strong></div>
+                      <div style={{ color: t.overLimitHours > 0 ? '#dc2626' : '#16a34a' }}>
+                        {t.overLimitHours > 0
+                          ? `Limitdan oshgan: +${t.overLimitHours} soat`
+                          : `Qolgan limit: ${t.remainingLimit} soat`} ({t.completionPercent}%)
+                      </div>
+                    </div>
                   </td>
                   <td colSpan={3} style={{ padding: 0, border: 'none' }}>
                     <table style={{ width: '100%', borderCollapse: 'collapse', height: '100%' }}>

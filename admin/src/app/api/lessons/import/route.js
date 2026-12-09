@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getSupabaseAdmin } from '@/lib/supabase-admin';
 import { checkAdminAuth } from '@/lib/auth_check';
-import { getIsoDayOfWeek, normalizeDateStr } from '@/lib/academicHours';
+import { getIsoDayOfWeek, inferParaCount, normalizeDateStr } from '@/lib/academicHours';
 import { fetchAllRows } from '@/lib/supabasePagination';
 
 const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -95,6 +95,11 @@ export async function POST(req) {
         continue;
       }
 
+      const rawParas = parseInt(row.Paralar || row.paralar || row.para_count, 10);
+      const paraCount = Number.isInteger(rawParas) && rawParas >= 1 && rawParas <= 12
+        ? rawParas
+        : Math.max(1, inferParaCount(start, end, 1));
+
       const dayOfWeek = getIsoDayOfWeek(cleanDate);
       if (dayOfWeek >= 1 && dayOfWeek <= 6) {
         const skey = `${matchedGroup.id}_${dayOfWeek}_${start}`;
@@ -104,6 +109,7 @@ export async function POST(req) {
             day_of_week: dayOfWeek,
             start_time: `${start}:00`,
             end_time: `${end}:00`,
+            para_count: paraCount,
           });
         }
       }
@@ -114,6 +120,7 @@ export async function POST(req) {
         sana: cleanDate,
         start,
         end,
+        paraCount,
         mavzu: String(mavzu).trim() || 'Mavzusiz',
         oqituvchi: oqituvchi ? String(oqituvchi).trim() : '',
         dayOfWeek,
@@ -125,10 +132,20 @@ export async function POST(req) {
     const scheduleIdMap = new Map();
 
     if (schedulesToInsert.length > 0) {
-      const { data: insertedSchedules, error: schErr } = await adminSupabase
+      let { data: insertedSchedules, error: schErr } = await adminSupabase
         .from('schedules')
         .upsert(schedulesToInsert, { onConflict: 'group_id,day_of_week,start_time' })
         .select('id, group_id, day_of_week, start_time');
+
+      if (schErr && schErr.code === '42703') {
+        const legacySchedules = schedulesToInsert.map(({ para_count: _ignored, ...rest }) => rest);
+        const fbSch = await adminSupabase
+          .from('schedules')
+          .upsert(legacySchedules, { onConflict: 'group_id,day_of_week,start_time' })
+          .select('id, group_id, day_of_week, start_time');
+        insertedSchedules = fbSch.data;
+        schErr = fbSch.error;
+      }
 
       if (schErr) {
         console.error('Schedules upsert error:', schErr);
@@ -172,6 +189,7 @@ export async function POST(req) {
             schedule_id: scheduleId,
             created_by: auth.user.id,
             lesson_type: 'practice',
+            para_count: item.paraCount,
           },
           rows: [item.row],
         });
@@ -195,10 +213,20 @@ export async function POST(req) {
         const chunkEntries = withSchedule.slice(i, i + CHUNK_SIZE);
         const chunkPayload = chunkEntries.map(x => x.lesson);
 
-        const { data, error } = await adminSupabase
+        let { data, error } = await adminSupabase
           .from('lessons')
           .upsert(chunkPayload, { onConflict: 'group_id,lesson_date,schedule_id' })
           .select('id, group_id, lesson_date, schedule_id');
+
+        if (error && error.code === '42703') {
+          const legacyPayload = chunkPayload.map(({ para_count: _ignored, ...rest }) => rest);
+          const fb = await adminSupabase
+            .from('lessons')
+            .upsert(legacyPayload, { onConflict: 'group_id,lesson_date,schedule_id' })
+            .select('id, group_id, lesson_date, schedule_id');
+          data = fb.data;
+          error = fb.error;
+        }
 
         if (error) {
           console.error('Chunk upsert error:', error);
@@ -232,15 +260,29 @@ export async function POST(req) {
         .maybeSingle();
 
       if (existingNull) {
-        const { error: updErr } = await adminSupabase
+        let { error: updErr } = await adminSupabase
           .from('lessons')
           .update({
             title: les.title,
             start_time: les.start_time,
             end_time: les.end_time,
             lesson_type: les.lesson_type,
+            para_count: les.para_count,
           })
           .eq('id', existingNull.id);
+
+        if (updErr && updErr.code === '42703') {
+          const fbUpd = await adminSupabase
+            .from('lessons')
+            .update({
+              title: les.title,
+              start_time: les.start_time,
+              end_time: les.end_time,
+              lesson_type: les.lesson_type,
+            })
+            .eq('id', existingNull.id);
+          updErr = fbUpd.error;
+        }
 
         if (updErr) {
           for (const r of entry.rows) {
@@ -252,11 +294,22 @@ export async function POST(req) {
           }
         }
       } else {
-        const { data: insertedNull, error: insErr } = await adminSupabase
+        let { data: insertedNull, error: insErr } = await adminSupabase
           .from('lessons')
           .insert(les)
           .select('id')
           .single();
+
+        if (insErr && insErr.code === '42703') {
+          const { para_count: _ignored, ...legacyLes } = les;
+          const fbIns = await adminSupabase
+            .from('lessons')
+            .insert(legacyLes)
+            .select('id')
+            .single();
+          insertedNull = fbIns.data;
+          insErr = fbIns.error;
+        }
 
         if (insErr) {
           for (const r of entry.rows) {

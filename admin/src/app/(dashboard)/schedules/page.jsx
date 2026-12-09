@@ -1,11 +1,32 @@
 'use client';
 import { useState, useEffect, useRef } from 'react';
 import { supabase } from '@/lib/supabase';
-import { Search, Plus, Trash2, Edit2, Clock, FileSpreadsheet, RefreshCw, ChevronLeft, ChevronRight, Edit, Trash, Calendar } from 'lucide-react';
+import {
+  Search,
+  Plus,
+  Trash2,
+  Edit2,
+  Clock,
+  FileSpreadsheet,
+  RefreshCw,
+  ChevronLeft,
+  ChevronRight,
+  Edit,
+  Trash,
+  Calendar,
+  SlidersHorizontal,
+} from 'lucide-react';
+import Modal from '@/components/Modal/Modal';
 import ScheduleModal from './ScheduleModal';
 import LessonModal from './LessonModal';
 import ExcelImportSchedule from '@/components/ExcelImportSchedule/ExcelImportSchedule';
-import { getTashkentTodayStr, isLessonFinished } from '@/lib/academicHours';
+import {
+  getLessonDisplayStatus,
+  getLessonEffectiveParas,
+  getLessonParaCount,
+  getLessonPlannedHours,
+  getTashkentTodayStr,
+} from '@/lib/academicHours';
 
 import styles from './page.module.css';
 
@@ -39,6 +60,12 @@ export default function SchedulesPage() {
   const [editingLesson, setEditingLesson] = useState(null);
   const [prefilledDate, setPrefilledDate] = useState('');
   const [prefilledGroupId, setPrefilledGroupId] = useState('');
+
+  // Status management modal state
+  const [showStatusModal, setShowStatusModal] = useState(false);
+  const [statusTarget, setStatusTarget] = useState(null);
+  const [statusForm, setStatusForm] = useState({ status: 'scheduled', cancelled_paras: 0, status_reason: '' });
+  const [updatingStatus, setUpdatingStatus] = useState(false);
 
   // Date picker state
   const [showDatePicker, setShowDatePicker] = useState(false);
@@ -152,25 +179,35 @@ export default function SchedulesPage() {
       saturday.setDate(monday.getDate() + 5);
       const endOfWeek = formatDateStr(saturday);
 
-      const { data, error } = await supabase
-        .from('lessons')
-        .select(`
-          id,
-          lesson_date,
-          title,
-          start_time,
-          end_time,
-          subject_id,
-          teacher_id,
-          group_id,
-          lesson_type,
-          teachers ( id, full_name ),
-          subjects ( id, name )
-        `)
-        .eq('group_id', selectedGroupId)
-        .gte('lesson_date', startOfWeek)
-        .lte('lesson_date', endOfWeek)
-        .order('start_time', { ascending: true });
+      const loadWeekly = async (withExtendedCols) => {
+        const extCols = withExtendedCols ? 'status, para_count, cancelled_paras, status_reason, ' : '';
+        return await supabase
+          .from('lessons')
+          .select(`
+            id,
+            lesson_date,
+            title,
+            start_time,
+            end_time,
+            subject_id,
+            teacher_id,
+            group_id,
+            lesson_type,
+            ${extCols}teachers ( id, full_name ),
+            subjects ( id, name )
+          `)
+          .eq('group_id', selectedGroupId)
+          .gte('lesson_date', startOfWeek)
+          .lte('lesson_date', endOfWeek)
+          .order('start_time', { ascending: true });
+      };
+
+      let { data, error } = await loadWeekly(true);
+      if (error && error.code === '42703') {
+        const fb = await loadWeekly(false);
+        data = fb.data;
+        error = fb.error;
+      }
 
       if (error) throw error;
       setWeeklyLessons(data || []);
@@ -182,11 +219,66 @@ export default function SchedulesPage() {
   const handleDeleteLesson = async (id) => {
     if (!confirm("Ushbu darsni o'chirishni xohlaysizmi? Darsga tegishli barcha davomat yozuvlari ham o'chiriladi!")) return;
     try {
-      const { error } = await supabase.from('lessons').delete().eq('id', id);
-      if (error) throw error;
+      const { data: { session } } = await supabase.auth.getSession();
+      const token = session?.access_token;
+      if (!token) throw new Error('Sessiya topilmadi');
+
+      const res = await fetch(`/api/lessons/${id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "O'chirishda xatolik");
+
       fetchWeeklyLessons();
     } catch (err) {
       alert("Xato: " + err.message);
+    }
+  };
+
+  const openStatusModal = (lesson) => {
+    const totalParas = Math.max(1, getLessonParaCount(lesson));
+    const curCancelled = Math.max(0, Math.min(totalParas, parseInt(lesson.cancelled_paras, 10) || 0));
+    setStatusTarget(lesson);
+    setStatusForm({
+      status: lesson.status || 'scheduled',
+      cancelled_paras: curCancelled,
+      status_reason: lesson.status_reason || '',
+    });
+    setShowStatusModal(true);
+  };
+
+  const handleSaveStatus = async (e) => {
+    e.preventDefault();
+    if (!statusTarget) return;
+    try {
+      setUpdatingStatus(true);
+      const { data: { session } } = await supabase.auth.getSession();
+      const token = session?.access_token;
+      if (!token) throw new Error('Sessiya topilmadi');
+
+      const res = await fetch(`/api/lessons/${statusTarget.id}/status`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          status: statusForm.status,
+          cancelled_paras: Number(statusForm.cancelled_paras) || 0,
+          status_reason: statusForm.status_reason,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Holatni o'zgartirishda xatolik");
+
+      setShowStatusModal(false);
+      setStatusTarget(null);
+      fetchWeeklyLessons();
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setUpdatingStatus(false);
     }
   };
 
@@ -228,6 +320,8 @@ export default function SchedulesPage() {
   }
 
   const isWriteEnabled = userRole === 'sysadmin' || userRole === 'admin' || userRole === 'academic';
+  const canChangeStatus = ['sysadmin', 'admin', 'academic', 'nazoratchi'].includes(userRole);
+  const canDelete = userRole === 'sysadmin' || userRole === 'admin';
 
   const monday = getMonday(currentDate);
   const saturday = new Date(monday);
@@ -413,42 +507,81 @@ export default function SchedulesPage() {
                           const end = lesson.end_time?.substring(0, 5) || parsedEnd || '13:00';
                           const subjectName = lesson.subjects?.name || parts[1] || parts[0] || 'Dars';
 
-                          // Check if lesson is finished (Asia/Tashkent)
-                          const isFinished = isLessonFinished(lesson.lesson_date, end);
+                          const displayStatus = getLessonDisplayStatus(lesson);
+                          const isInactive = lesson.status === 'cancelled' || lesson.status === 'not_held';
+                          const isFinished = displayStatus.code === 'completed';
+                          const totalParas = Math.max(1, getLessonParaCount(lesson));
+                          const effectiveParas = getLessonEffectiveParas(lesson);
+                          const plannedHours = getLessonPlannedHours(lesson);
 
                           return (
-                            <div key={lesson.id} className={`${styles.timetableLessonCard} ${lesson.lesson_type === 'theory' ? styles.theory : ''} ${isFinished ? styles.finished : ''}`}>
-                              <div className={styles.timetableLessonTime}>
-                                {start} - {end}
-                                {isFinished && <span className={styles.finishedBadge}>Tugadi</span>}
+                            <div
+                              key={lesson.id}
+                              className={`${styles.timetableLessonCard} ${lesson.lesson_type === 'theory' ? styles.theory : ''} ${isFinished ? styles.finished : ''}`}
+                              style={isInactive ? { opacity: 0.65, borderStyle: 'dashed' } : undefined}
+                            >
+                              <div className={styles.timetableLessonTime} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
+                                <span>{start} - {end}</span>
+                                <span style={{
+                                  fontSize: '0.68rem',
+                                  padding: '1px 6px',
+                                  borderRadius: '999px',
+                                  background: displayStatus.bg,
+                                  color: displayStatus.color,
+                                  fontWeight: '600',
+                                }}>
+                                  {displayStatus.label}
+                                </span>
                               </div>
-                              <div className={styles.timetableLessonSub}>{subjectName}</div>
+                              <div className={styles.timetableLessonSub} style={isInactive ? { textDecoration: 'line-through' } : undefined}>
+                                {subjectName}
+                              </div>
+                              <div style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', marginTop: '2px' }}>
+                                {isInactive
+                                  ? `${totalParas} para (0 soat)`
+                                  : effectiveParas < totalParas
+                                    ? `${effectiveParas}/${totalParas} para • ${plannedHours} soat`
+                                    : `${totalParas} para • ${totalParas * 2} soat`}
+                              </div>
                               <div className={styles.timetableLessonTeacher}>
                                 {lesson.teachers?.full_name || 'Ustoz biriktirilmagan'}
                               </div>
 
-
-                              {isWriteEnabled && (
+                              {(canChangeStatus || isWriteEnabled) && (
                                 <div className={styles.timetableLessonFooter}>
-                                  <button
-                                    className={styles.scheduleActionBtn}
-                                    onClick={() => {
-                                      setEditingLesson(lesson);
-                                      setPrefilledGroupId(selectedGroupId);
-                                      setPrefilledDate(dateStr);
-                                      setShowLessonModal(true);
-                                    }}
-                                    title="Tahrirlash"
-                                  >
-                                    <Edit size={14} />
-                                  </button>
-                                  <button
-                                    className={`${styles.scheduleActionBtn} ${styles.danger}`}
-                                    onClick={() => handleDeleteLesson(lesson.id)}
-                                    title="O'chirish"
-                                  >
-                                    <Trash size={14} />
-                                  </button>
+                                  {canChangeStatus && (
+                                    <button
+                                      className={styles.scheduleActionBtn}
+                                      onClick={() => openStatusModal(lesson)}
+                                      title="Dars holatini o'zgartirish"
+                                      style={{ color: '#d97706' }}
+                                    >
+                                      <SlidersHorizontal size={14} />
+                                    </button>
+                                  )}
+                                  {isWriteEnabled && (
+                                    <button
+                                      className={styles.scheduleActionBtn}
+                                      onClick={() => {
+                                        setEditingLesson(lesson);
+                                        setPrefilledGroupId(selectedGroupId);
+                                        setPrefilledDate(dateStr);
+                                        setShowLessonModal(true);
+                                      }}
+                                      title="Tahrirlash"
+                                    >
+                                      <Edit size={14} />
+                                    </button>
+                                  )}
+                                  {canDelete && (
+                                    <button
+                                      className={`${styles.scheduleActionBtn} ${styles.danger}`}
+                                      onClick={() => handleDeleteLesson(lesson.id)}
+                                      title="O'chirish"
+                                    >
+                                      <Trash size={14} />
+                                    </button>
+                                  )}
                                 </div>
                               )}
                             </div>
@@ -503,6 +636,97 @@ export default function SchedulesPage() {
         prefilledGroupId={prefilledGroupId}
         onSuccess={() => fetchWeeklyLessons()}
       />
+
+      <Modal
+        isOpen={showStatusModal}
+        onClose={() => setShowStatusModal(false)}
+        title="Dars holatini boshqarish"
+      >
+        {statusTarget && (() => {
+          const totalParas = Math.max(1, getLessonParaCount(statusTarget));
+          const isFullInactive = statusForm.status === 'cancelled' || statusForm.status === 'not_held';
+          const previewEffective = isFullInactive
+            ? 0
+            : Math.max(0, totalParas - (Number(statusForm.cancelled_paras) || 0));
+
+          return (
+            <form onSubmit={handleSaveStatus}>
+              <div style={{ marginBottom: '14px', padding: '10px 12px', borderRadius: '8px', background: 'var(--bg-secondary)', border: '1px solid var(--border)', fontSize: '0.88rem' }}>
+                <div><strong>{statusTarget.lesson_date}</strong> — {statusTarget.subjects?.name || statusTarget.title || 'Dars'}</div>
+                {statusTarget.teachers?.full_name && (
+                  <div style={{ color: 'var(--text-secondary)', marginTop: '2px' }}>
+                    O'qituvchi: {statusTarget.teachers.full_name}
+                  </div>
+                )}
+              </div>
+
+              <div className="form-group">
+                <label>Dars holati</label>
+                <select
+                  className="input"
+                  value={statusForm.status}
+                  onChange={(e) => {
+                    const nextSt = e.target.value;
+                    setStatusForm((prev) => ({
+                      ...prev,
+                      status: nextSt,
+                      cancelled_paras: nextSt === 'cancelled' || nextSt === 'not_held' ? totalParas : 0,
+                    }));
+                  }}
+                >
+                  <option value="scheduled">Rejalashtirilgan / Faol (vaqt bo'yicha)</option>
+                  <option value="completed">O'tkazildi (qo'lda tasdiqlash)</option>
+                  <option value="cancelled">Bekor qilindi (soat hisoblanmaydi)</option>
+                  <option value="not_held">O'tkazilmadi (soat hisoblanmaydi)</option>
+                </select>
+              </div>
+
+              {!isFullInactive && totalParas > 1 && (
+                <div className="form-group">
+                  <label>Bekor qilingan paralar soni (Jami: {totalParas} para)</label>
+                  <select
+                    className="input"
+                    value={statusForm.cancelled_paras}
+                    onChange={(e) => setStatusForm((prev) => ({ ...prev, cancelled_paras: Number(e.target.value) }))}
+                  >
+                    {Array.from({ length: totalParas }, (_, k) => k).map((c) => (
+                      <option key={c} value={c}>
+                        {c === 0
+                          ? `Barchasi o'tiladi (${totalParas} para = ${totalParas * 2} soat)`
+                          : `${c} ta para bekor (${totalParas - c} para = ${(totalParas - c) * 2} soat)`}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div style={{ marginBottom: '14px', fontSize: '0.86rem', color: isFullInactive ? '#dc2626' : '#16a34a', fontWeight: '600' }}>
+                Yuklama hisobi: {previewEffective} para ({previewEffective * 2} akademik soat)
+              </div>
+
+              <div className="form-group">
+                <label>Sabab / Izoh (ixtiyoriy)</label>
+                <input
+                  type="text"
+                  className="input"
+                  placeholder="Masalan: Dars ko'chirildi..."
+                  value={statusForm.status_reason}
+                  onChange={(e) => setStatusForm((prev) => ({ ...prev, status_reason: e.target.value }))}
+                />
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginTop: '1.25rem' }}>
+                <button type="button" className="btn btn-secondary" onClick={() => setShowStatusModal(false)} disabled={updatingStatus}>
+                  Bekor qilish
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={updatingStatus}>
+                  {updatingStatus ? 'Saqlanmoqda...' : 'Saqlash'}
+                </button>
+              </div>
+            </form>
+          );
+        })()}
+      </Modal>
     </div>
   );
 }

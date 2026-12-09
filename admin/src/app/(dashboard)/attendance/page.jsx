@@ -919,10 +919,10 @@ export default function AttendancePage() {
                     padding: '12px 14px',
                     marginBottom: '14px',
                     borderRadius: '8px',
-                    background: '#fee2e2',
-                    color: '#991b1b',
+                    background: 'var(--error-light)',
+                    color: 'var(--error)',
                     fontSize: '0.88rem',
-                    border: '1px solid #fecaca',
+                    border: '1px solid var(--error)',
                   }}>
                     Ushbu dars bekor qilingan yoki o'tkazilmagan deb belgilangan. O'qituvchi yuklamasi hisoblanmaydi va davomat kiritib bo'lmaydi.
                   </div>
@@ -937,10 +937,10 @@ export default function AttendancePage() {
                   padding: '10px 14px',
                   marginBottom: '14px',
                   borderRadius: '8px',
-                  background: '#fef3c7',
-                  color: '#92400e',
+                  background: 'var(--warning-light)',
+                  color: 'var(--warning)',
                   fontSize: '0.88rem',
-                  border: '1px solid #fde68a',
+                  border: '1px solid var(--warning)',
                 }}
               >
                 Ushbu dars uchun avval kiritilgan davomat ({loadedExistingCount} ta yozuv) yuklandi. O'zgartirib qayta saqlashingiz mumkin.

@@ -138,9 +138,9 @@ export default function DashboardLayout({ children }) {
           </div>
         </header>
         {showNotification && (
-          <div style={{ backgroundColor: '#ffedd5', color: '#9a3412', padding: '12px 20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', margin: '0 20px 20px', borderRadius: '8px', borderLeft: '4px solid #f97316' }}>
+          <div style={{ backgroundColor: 'var(--warning-light)', color: 'var(--text-primary)', padding: '12px 20px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', margin: '0 20px 20px', borderRadius: '8px', borderLeft: '4px solid var(--warning)' }}>
             <span><strong>Eslatma:</strong> O'zingizga tegishli guruh uchun bugungi davomatni web paneldan kiritishingiz mumkin!</span>
-            <button onClick={() => setShowNotification(false)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#9a3412' }}><X size={18} /></button>
+            <button onClick={() => setShowNotification(false)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-secondary)' }}><X size={18} /></button>
           </div>
         )}
         <div className={styles.content}>

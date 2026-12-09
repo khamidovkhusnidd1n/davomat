@@ -5,9 +5,11 @@ import {
   getAcademicYearRange,
   getCurrentAcademicYear,
   getLessonDeductedHours,
+  getLessonEffectiveParas,
   getLessonParaCount,
   getLessonPlannedHours,
   getManualSubjectHours,
+  getParaEndTimesMs,
   getTashkentTodayStr,
 } from './academicHours';
 import { fetchAllRows } from './supabasePagination';
@@ -33,6 +35,8 @@ function isMissingSchemaError(err) {
     msg.includes('para_count') ||
     msg.includes('cancelled_paras') ||
     msg.includes('status_reason') ||
+    msg.includes('workload_reset_at') ||
+    msg.includes('status_updated_at') ||
     msg.includes('teacher_workload_transactions') ||
     msg.includes('sync_lesson_workload_tx')
   );
@@ -49,8 +53,11 @@ export async function syncSingleLessonWorkload({
   performedBy = null,
   reason = null,
   nowMs = Date.now(),
+  resetAtMs = undefined,
 }) {
-  if (!supabaseAdmin || !lesson?.id || !lesson?.lesson_date) return { delta: 0, skipped: true };
+  if (!supabaseAdmin || !lesson?.id || !lesson?.lesson_date) {
+    return { delta: 0, expectedHours: 0, skipped: true };
+  }
 
   let orgId = organizationId || lesson.groups?.organization_id || null;
   if (!orgId && lesson.group_id) {
@@ -62,9 +69,25 @@ export async function syncSingleLessonWorkload({
     orgId = gData?.organization_id || null;
   }
 
-  if (!orgId) return { delta: 0, skipped: true };
+  if (!orgId) return { delta: 0, expectedHours: 0, skipped: true };
 
-  const expectedHours = lesson.teacher_id ? getLessonDeductedHours(lesson, nowMs) : 0;
+  let resolvedResetAt = resetAtMs;
+  if (resolvedResetAt === undefined && lesson.teacher_id) {
+    const { data: tData, error: tErr } = await supabaseAdmin
+      .from('teachers')
+      .select('workload_reset_at')
+      .eq('id', lesson.teacher_id)
+      .maybeSingle();
+    if (!tErr) {
+      resolvedResetAt = tData?.workload_reset_at || null;
+    } else if (!isMissingSchemaError(tErr)) {
+      console.warn('Teacher workload_reset_at lookup warning:', tErr.message);
+    }
+  }
+
+  const expectedHours = lesson.teacher_id
+    ? getLessonDeductedHours(lesson, nowMs, resolvedResetAt ?? null)
+    : 0;
   const paraCount = Math.max(1, getLessonParaCount(lesson) || 1);
   const academicYear = getAcademicYearForDate(lesson.lesson_date);
 
@@ -83,13 +106,13 @@ export async function syncSingleLessonWorkload({
   if (error) {
     if (isMissingSchemaError(error)) {
       console.warn('Workload ledger migration pending (syncSingleLessonWorkload):', error.message);
-      return { delta: 0, migrationPending: true };
+      return { delta: 0, expectedHours, migrationPending: true };
     }
     console.warn('sync_lesson_workload_tx warning:', error.message);
-    return { delta: 0, error: error.message };
+    return { delta: 0, expectedHours, error: error.message };
   }
 
-  return { delta: Number(data) || 0 };
+  return { delta: Number(data) || 0, expectedHours };
 }
 
 /**
@@ -113,18 +136,17 @@ export async function computeOrganizationWorkload({
 
   let migrationPending = false;
 
-  // 1. Load teachers with their subject allocations
-  const rawTeachers = await fetchAllRows(() => {
-    let q = supabaseAdmin
-      .from('teachers')
-      .select(`
+  // 1. Load teachers with their subject allocations (graceful fallback if workload_reset_at not added yet)
+  const buildTeachersQuery = (withResetCol) =>
+    fetchAllRows(() => {
+      const cols = `
         id,
         full_name,
         phone,
         education_type,
         degree,
         max_hours,
-        organization_id,
+        organization_id${withResetCol ? ',\n        workload_reset_at' : ''},
         teacher_subjects(
           id,
           subject_id,
@@ -137,13 +159,32 @@ export async function computeOrganizationWorkload({
           completed_practice_hours,
           subjects(id, name)
         )
-      `)
-      .order('full_name', { ascending: true });
+      `;
+      let q = supabaseAdmin
+        .from('teachers')
+        .select(cols)
+        .order('full_name', { ascending: true });
 
-    if (teacherId) q = q.eq('id', teacherId);
-    if (!isSysAdmin && organizationId) q = q.eq('organization_id', organizationId);
-    return q;
-  });
+      if (teacherId) q = q.eq('id', teacherId);
+      if (!isSysAdmin && organizationId) q = q.eq('organization_id', organizationId);
+      return q;
+    });
+
+  let rawTeachers = [];
+  try {
+    rawTeachers = await buildTeachersQuery(true);
+  } catch (tErr) {
+    if (isMissingSchemaError(tErr)) {
+      const legacyTeachers = await buildTeachersQuery(false);
+      rawTeachers = legacyTeachers.map((t) => ({ ...t, workload_reset_at: null }));
+    } else {
+      throw tErr;
+    }
+  }
+
+  const teacherResetMap = new Map(
+    rawTeachers.map((t) => [t.id, t.workload_reset_at || null])
+  );
 
   // 2. Load lessons in target academic year (graceful fallback if migration columns not applied yet)
   const buildLessonsQuery = (withExtendedCols) =>
@@ -161,7 +202,7 @@ export async function computeOrganizationWorkload({
         groups!inner(id, name, organization_id, education_type, status)
       `;
       const extCols = withExtendedCols
-        ? ', status, para_count, cancelled_paras, status_reason'
+        ? ', status, para_count, cancelled_paras, status_reason, status_updated_at'
         : '';
 
       let q = supabaseAdmin
@@ -191,6 +232,7 @@ export async function computeOrganizationWorkload({
         para_count: null,
         cancelled_paras: 0,
         status_reason: null,
+        status_updated_at: null,
       }));
     } else {
       throw lesErr;
@@ -225,7 +267,8 @@ export async function computeOrganizationWorkload({
 
       const lessonsToSync = [];
       for (const l of lessons) {
-        const expected = getLessonDeductedHours(l, nowMs);
+        const resetAt = teacherResetMap.get(l.teacher_id) || null;
+        const expected = getLessonDeductedHours(l, nowMs, resetAt);
         const tMap = ledgerByLesson.get(l.id);
         let needsSync = false;
 
@@ -258,6 +301,7 @@ export async function computeOrganizationWorkload({
               lesson: l,
               organizationId: l.groups?.organization_id || organizationId,
               nowMs,
+              resetAtMs: teacherResetMap.get(l.teacher_id) || null,
             })
           )
         );
@@ -286,6 +330,7 @@ export async function computeOrganizationWorkload({
 
   // 5. Compute unified teacher summaries
   const teachers = rawTeachers.map((t) => {
+    const resetAt = t.workload_reset_at || null;
     const tLessons = lessonsByTeacher.get(t.id) || [];
     const rawSubjectsThisYear = (t.teacher_subjects || []).filter(
       (ts) => ts.academic_year === targetYear
@@ -300,11 +345,11 @@ export async function computeOrganizationWorkload({
 
       const sysTheory = subLessons
         .filter((l) => l.lesson_type === 'theory')
-        .reduce((sum, l) => sum + getLessonDeductedHours(l, nowMs), 0);
+        .reduce((sum, l) => sum + getLessonDeductedHours(l, nowMs, resetAt), 0);
 
       const sysPractice = subLessons
         .filter((l) => l.lesson_type === 'practice' || l.lesson_type === 'field')
-        .reduce((sum, l) => sum + getLessonDeductedHours(l, nowMs), 0);
+        .reduce((sum, l) => sum + getLessonDeductedHours(l, nowMs, resetAt), 0);
 
       const splitManual = (ts.completed_theory_hours || 0) + (ts.completed_practice_hours || 0) > 0;
       const manualTheory = splitManual ? (ts.completed_theory_hours || 0) : 0;
@@ -332,7 +377,7 @@ export async function computeOrganizationWorkload({
     let cancelledHours = 0;
 
     for (const l of tLessons) {
-      const deducted = getLessonDeductedHours(l, nowMs);
+      const deducted = getLessonDeductedHours(l, nowMs, resetAt);
       const planned = getLessonPlannedHours(l);
       systemTaughtHours += deducted;
 
@@ -348,7 +393,14 @@ export async function computeOrganizationWorkload({
         if (rawTotal > planned) {
           cancelledHours += rawTotal - planned;
         }
-        scheduledFutureHours += Math.max(0, planned - deducted);
+        if (l.status !== 'completed') {
+          const effectiveParas = getLessonEffectiveParas(l);
+          const unelapsedParas = Math.min(
+            effectiveParas,
+            getParaEndTimesMs(l).filter((endMs) => endMs > nowMs).length
+          );
+          scheduledFutureHours += unelapsedParas * 2;
+        }
       }
 
       if (deducted > 0 && (!l.subject_id || !assignedSubjectIds.has(l.subject_id))) {
@@ -402,7 +454,7 @@ export async function computeOrganizationWorkload({
       }
 
       for (const l of tLessons) {
-        const lessonHours = getLessonDeductedHours(l, nowMs);
+        const lessonHours = getLessonDeductedHours(l, nowMs, resetAt);
         if (lessonHours <= 0) continue;
 
         const sid = l.subject_id || '__none__';
@@ -454,6 +506,7 @@ export async function computeOrganizationWorkload({
       phone: t.phone,
       education_type: t.education_type,
       degree: t.degree,
+      workload_reset_at: resetAt,
       max_hours: annualLimit,
       annual_limit: annualLimit,
       manual_prior_hours: manualPriorHours,

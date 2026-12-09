@@ -246,7 +246,7 @@
 
 .scheduleActionBtn.danger:hover {
   color: var(--error);
-  background: #fee2e2;
+  background: var(--error-light);
 }
 
 .noScheduleText {
@@ -528,9 +528,9 @@
 }
 
 .timetableLessonCard.finished {
-  opacity: 0.65;
-  background: rgba(0, 0, 0, 0.05);
-  border-left-color: #6b7280 !important;
+  opacity: 0.72;
+  background: var(--bg-secondary);
+  border-left-color: var(--text-muted) !important;
 }
 
 .timetableLessonCard.finished:hover {

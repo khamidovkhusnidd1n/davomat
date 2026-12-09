@@ -196,8 +196,8 @@ export default function GroupsPage() {
                             borderRadius: '12px',
                             fontSize: '0.75rem',
                             fontWeight: '600',
-                            background: group.education_type === 'otm' ? '#f3e8ff' : (group.education_type === 'malaka_oshirish' ? '#dbeafe' : '#dcfce7'),
-                            color: group.education_type === 'otm' ? '#7e22ce' : (group.education_type === 'malaka_oshirish' ? '#1d4ed8' : '#15803d')
+                            background: group.education_type === 'otm' ? 'var(--secondary-light)' : (group.education_type === 'malaka_oshirish' ? 'var(--primary-light)' : 'var(--success-light)'),
+                            color: group.education_type === 'otm' ? 'var(--secondary)' : (group.education_type === 'malaka_oshirish' ? 'var(--primary)' : 'var(--success)')
                           }}>
                             {group.education_type === 'otm' ? 'OTM' : (group.education_type === 'malaka_oshirish' ? 'Malaka oshirish' : 'Qayta tayyorlov')}
                           </span>

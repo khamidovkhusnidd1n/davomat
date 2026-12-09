@@ -1,7 +1,7 @@
 'use client';
 import { useState, useEffect } from 'react';
 import { supabase } from '@/lib/supabase';
-import { Search, Plus, Upload, ChevronDown, ChevronUp, Edit, LayoutGrid, TableProperties, Download, Trash2, BarChart2 } from 'lucide-react';
+import { Search, Plus, Upload, ChevronDown, ChevronUp, Edit, LayoutGrid, TableProperties, Download, Trash2, BarChart2, RotateCcw } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import TeacherImportModal from './TeacherImportModal';
 import TeacherModal from './TeacherModal';
@@ -29,6 +29,7 @@ export default function TeachersPage() {
   const [userRole, setUserRole] = useState(null);
   const [academicYear, setAcademicYear] = useState(() => getCurrentAcademicYear());
   const [viewMode, setViewMode] = useState('cards'); // 'cards' or 'table'
+  const [resetting, setResetting] = useState(false);
 
   useEffect(() => {
     fetchData();
@@ -87,6 +88,37 @@ export default function TeachersPage() {
     }
   };
 
+  const handleResetAllWorkload = async () => {
+    if (!confirm("Barcha o'qituvchilarning amalda o'tilgan soatlarini 0 ga tushirmoqchimisiz?\n\nTarixiy darslar va tinglovchilar davomati o'chirilmaydi — faqat yuklama hisobi bugundan 0 / 200 soatdan yangidan boshlanadi.")) {
+      return;
+    }
+    try {
+      setResetting(true);
+      const { data: { session } } = await supabase.auth.getSession();
+      const token = session?.access_token;
+      if (!token) throw new Error('Sessiya topilmadi');
+
+      const res = await fetch('/api/teachers/workload/reset', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({}),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json.error || "Yuklamani 0 ga tushirishda xatolik yuz berdi");
+      }
+      alert(`${json.resetCount ?? 0} nafar o'qituvchi yuklamasi 0 soatga tushirildi`);
+      await fetchData(true);
+    } catch (err) {
+      alert("Xatolik yuz berdi: " + err.message);
+    } finally {
+      setResetting(false);
+    }
+  };
+
   const handleExportExcel = () => {
     const dataToExport = filtered.map((t, idx) => {
       const annualLimit = t.annual_limit || DEFAULT_TEACHER_MAX_HOURS;
@@ -141,6 +173,7 @@ export default function TeachersPage() {
   });
 
   const canWrite = ['sysadmin', 'admin', 'academic'].includes(userRole);
+  const canResetWorkload = ['sysadmin', 'admin'].includes(userRole);
 
   return (
     <div className={styles.container}>
@@ -199,23 +232,33 @@ export default function TeachersPage() {
             </button>
           </div>
           {viewMode === 'table' && (
-            <button className="btn btn-secondary" style={{ backgroundColor: '#ecfdf5', color: '#10b981', borderColor: '#a7f3d0' }} onClick={handleExportExcel}>
+            <button className={`btn btn-secondary ${styles.btnExport}`} onClick={handleExportExcel}>
               <Download size={18} /> Excel hisobot
             </button>
           )}
-            {canWrite && (
-              <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
-                <button className="btn btn-secondary" style={{ backgroundColor: '#fef3c7', color: '#d97706', borderColor: '#fde68a' }} onClick={() => setShowHistoricalImport(true)}>
-                  <Upload size={18} /> Eski soatlarni yuklash
-                </button>
-                <button className="btn btn-secondary" style={{ backgroundColor: '#e0e7ff', color: '#4f46e5' }} onClick={() => setShowImport(true)}>
-                  <Upload size={18} /> Excel yuklash
-                </button>
-                <button className="btn btn-primary" onClick={() => { setSelectedTeacher(null); setShowAddModal(true); }}>
-                  <Plus size={18} /> O'qituvchi qo'shish
-                </button>
-              </div>
-            )}
+          {canResetWorkload && (
+            <button
+              className={`btn btn-secondary ${styles.btnReset}`}
+              onClick={handleResetAllWorkload}
+              disabled={resetting}
+              title="Barcha o'qituvchilarning amalda o'tilgan soatlarini 0 ga tushirish"
+            >
+              <RotateCcw size={17} /> {resetting ? 'Tozalanmoqda...' : 'Hammasini 0 qilish'}
+            </button>
+          )}
+          {canWrite && (
+            <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
+              <button className={`btn btn-secondary ${styles.btnAmber}`} onClick={() => setShowHistoricalImport(true)}>
+                <Upload size={18} /> Eski soatlarni yuklash
+              </button>
+              <button className={`btn btn-secondary ${styles.btnIndigo}`} onClick={() => setShowImport(true)}>
+                <Upload size={18} /> Excel yuklash
+              </button>
+              <button className="btn btn-primary" onClick={() => { setSelectedTeacher(null); setShowAddModal(true); }}>
+                <Plus size={18} /> O'qituvchi qo'shish
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -269,7 +312,7 @@ export default function TeachersPage() {
           <p>O'qituvchilar topilmadi</p>
           {canWrite && (
             <div style={{ display: 'flex', gap: '0.75rem' }}>
-              <button className="btn btn-secondary" style={{ backgroundColor: '#e0e7ff', color: '#4f46e5' }} onClick={() => setShowImport(true)}>
+              <button className={`btn btn-secondary ${styles.btnIndigo}`} onClick={() => setShowImport(true)}>
                 <Upload size={18} /> Excel orqali qo'shish
               </button>
               <button className="btn btn-primary" onClick={() => { setSelectedTeacher(null); setShowAddModal(true); }}>
@@ -301,21 +344,21 @@ export default function TeachersPage() {
                     {teacher.full_name.charAt(0).toUpperCase()}
                   </div>
                   <div className={styles.cardInfo}>
-                    <h3 className={styles.cardName}>{teacher.full_name}</h3>
-                    <div style={{ display: 'flex', gap: '6px', marginTop: '4px', flexWrap: 'wrap', alignItems: 'center' }}>
+                    <h3 className={styles.cardName} title={teacher.full_name}>{teacher.full_name}</h3>
+                    <div className={styles.badgeRow}>
                       {(teacher.education_type || 'qayta_tayyorlov').split(',').map(s => s.trim()).flatMap(t => t === 'ikkalasi' ? ['qayta_tayyorlov', 'malaka_oshirish'] : [t]).filter((v, i, a) => a.indexOf(v) === i).map((type, idx) => (
                         <span key={idx} className={`${styles.typeBadge} ${type === 'malaka_oshirish' ? styles.malaka : type === 'otm' ? styles.ikkalasi : styles.qayta}`}>
                           {type === 'malaka_oshirish' ? 'Malaka oshirish' : type === 'otm' ? 'OTM' : 'Qayta tayyorlov'}
                         </span>
                       ))}
                       {teacher.degree && (
-                        <span style={{ fontSize: '0.75rem', padding: '2px 6px', borderRadius: '4px', background: 'rgba(255, 255, 255, 0.1)', color: 'var(--text-secondary)', border: '1px solid var(--border)', fontWeight: '500' }}>
+                        <span className={styles.degreeBadge}>
                           {teacher.degree}
                         </span>
                       )}
                     </div>
                   </div>
-                  <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
+                  <div className={styles.cardActions}>
                     {canWrite && (
                       <button
                         className={styles.editBtn}
@@ -330,21 +373,19 @@ export default function TeachersPage() {
                       </button>
                     )}
                     <button
-                      className={styles.editBtn}
+                      className={`${styles.editBtn} ${styles.analyticsBtn}`}
                       onClick={(e) => {
                         e.stopPropagation();
                         setAnalyticsTeacher(teacher);
                         setShowAnalyticsModal(true);
                       }}
                       title="Tahlil (Guruhlar va tranzaksiyalar)"
-                      style={{ color: '#3b82f6', marginLeft: '4px' }}
                     >
                       <BarChart2 size={16} />
                     </button>
                     {canWrite && (
                       <button
-                        className={styles.editBtn}
-                        style={{ color: '#ef4444', marginLeft: '4px' }}
+                        className={`${styles.editBtn} ${styles.dangerBtn}`}
                         onClick={(e) => {
                           e.stopPropagation();
                           handleDeleteTeacher(teacher.id);
@@ -357,6 +398,7 @@ export default function TeachersPage() {
                     <button
                       className={styles.expandBtn}
                       onClick={() => setExpandedId(isExpanded ? null : teacher.id)}
+                      title="Fanlar kesimi"
                     >
                       {isExpanded ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
                     </button>
@@ -379,14 +421,17 @@ export default function TeachersPage() {
                       className={styles.progressFill}
                       style={{
                         width: `${Math.min(100, pct)}%`,
-                        background: overLimit > 0 ? '#ef4444' : pct >= 90 ? '#ef4444' : pct >= 60 ? '#f59e0b' : '#22c55e'
+                        background: overLimit > 0 ? 'var(--error)' : pct >= 90 ? 'var(--error)' : pct >= 60 ? 'var(--warning)' : 'var(--success)'
                       }}
                     />
                   </div>
-                  <div className={styles.progressPct}>
-                    {pct}% — {overLimit > 0
-                      ? `Limitdan oshgan: +${overLimit} soat`
-                      : `Qolgan yillik limit: ${remainingLimit} soat`}
+                  <div className={styles.progressFooter}>
+                    <span>{pct}% bajarildi</span>
+                    <span style={{ color: overLimit > 0 ? 'var(--error)' : 'var(--text-secondary)', fontWeight: overLimit > 0 ? 600 : 500 }}>
+                      {overLimit > 0
+                        ? `Limitdan oshgan: +${overLimit} soat`
+                        : `Qoldiq: ${remainingLimit} soat`}
+                    </span>
                   </div>
                 </div>
 
@@ -485,7 +530,7 @@ export default function TeachersPage() {
                       <td style={{ fontWeight: '600' }}>
                         {teacher.full_name}
                         {teacher.degree && (
-                          <span style={{ fontSize: '0.75rem', padding: '1px 5px', borderRadius: '3px', background: '#f3f4f6', color: '#4b5563', marginLeft: '6px', fontWeight: 'normal', border: '1px solid #e5e7eb' }}>
+                          <span className={styles.degreeBadge} style={{ marginLeft: '6px' }}>
                             {teacher.degree}
                           </span>
                         )}
@@ -516,7 +561,7 @@ export default function TeachersPage() {
                       <td style={{ color: 'var(--primary)', fontWeight: '600' }}>
                         {actualTaught} soat
                       </td>
-                      <td style={{ color: overLimit > 0 ? '#ef4444' : remainingLimit > 0 ? '#16a34a' : 'var(--text-muted)', fontWeight: '600' }}>
+                      <td style={{ color: overLimit > 0 ? 'var(--error)' : remainingLimit > 0 ? 'var(--success)' : 'var(--text-muted)', fontWeight: '600' }}>
                         {overLimit > 0 ? `0 (+${overLimit} oshgan)` : `${remainingLimit} soat`}
                       </td>
                       <td>
@@ -526,7 +571,7 @@ export default function TeachersPage() {
                               className={styles.tableProgressFill}
                               style={{
                                 width: `${Math.min(100, pct)}%`,
-                                background: overLimit > 0 ? '#ef4444' : pct >= 90 ? '#ef4444' : pct >= 60 ? '#f59e0b' : '#22c55e',
+                                background: overLimit > 0 ? 'var(--error)' : pct >= 90 ? 'var(--error)' : pct >= 60 ? 'var(--warning)' : 'var(--success)',
                                 height: '100%',
                                 borderRadius: '4px'
                               }}
@@ -550,20 +595,18 @@ export default function TeachersPage() {
                             </button>
                           )}
                           <button
-                            className={styles.actionBtn}
+                            className={`${styles.actionBtn} ${styles.analyticsBtn}`}
                             onClick={() => {
                               setAnalyticsTeacher(teacher);
                               setShowAnalyticsModal(true);
                             }}
                             title="Tahlil (Guruhlar kesimida)"
-                            style={{ color: '#3b82f6' }}
                           >
                             <BarChart2 size={16} />
                           </button>
                           {canWrite && (
                             <button
-                              className={styles.actionBtn}
-                              style={{ color: '#ef4444' }}
+                              className={`${styles.actionBtn} ${styles.dangerBtn}`}
                               onClick={() => handleDeleteTeacher(teacher.id)}
                               title="O'chirish"
                             >

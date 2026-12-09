@@ -490,17 +490,19 @@ export default function LessonsPage() {
 
       
         <div className={styles.controls}>
-          <Search size={20} className={styles.searchIcon} />
-          <input 
-            type="text" 
-            placeholder="Dars mavzusi yoki guruh..." 
-            className="input" 
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
+          <div className={styles.searchWrapper}>
+            <Search size={18} className={styles.searchIcon} />
+            <input
+              type="text"
+              placeholder="Dars mavzusi yoki guruh..."
+              className="input"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
           <select
             className="input"
-            style={{ maxWidth: '200px' }}
+            style={{ width: 'auto', minWidth: '180px' }}
             value={selectedGroup}
             onChange={(e) => setSelectedGroup(e.target.value)}
           >
@@ -511,8 +513,16 @@ export default function LessonsPage() {
           </select>
         </div>
         {isWriteEnabled && (
-          <div style={{ display: 'flex', gap: '10px' }}>
-            <button className="btn btn-secondary" style={{backgroundColor: '#e0e7ff', color: '#4f46e5'}} onClick={() => setShowImport(true)}>
+          <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+            <button
+              className="btn btn-secondary"
+              style={{
+                backgroundColor: 'var(--primary-light)',
+                color: 'var(--primary)',
+                borderColor: 'rgba(var(--primary-rgb), 0.3)',
+              }}
+              onClick={() => setShowImport(true)}
+            >
               <FileSpreadsheet size={18} /> Excel Import
             </button>
             <button className="btn btn-primary" onClick={() => setShowModal(true)}>

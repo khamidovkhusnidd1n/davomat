@@ -159,8 +159,8 @@ export default function SettingsPage() {
                         borderRadius: '4px',
                         fontSize: '12px',
                         fontWeight: 'bold',
-                        background: admin.role === 'sysadmin' ? '#FEE2E2' : admin.role === 'admin' ? '#E0F2FE' : admin.role === 'director' ? '#FEF3C7' : '#D1FAE5',
-                        color: admin.role === 'sysadmin' ? '#991B1B' : admin.role === 'admin' ? '#075985' : admin.role === 'director' ? '#92400E' : '#065F46'
+                        background: admin.role === 'sysadmin' ? 'var(--error-light)' : admin.role === 'admin' ? 'var(--primary-light)' : admin.role === 'director' ? 'var(--warning-light)' : 'var(--success-light)',
+                        color: admin.role === 'sysadmin' ? 'var(--error)' : admin.role === 'admin' ? 'var(--primary)' : admin.role === 'director' ? 'var(--warning)' : 'var(--success)'
                       }}>
                         {ROLE_LABELS[admin.role] || admin.role}
                       </span>

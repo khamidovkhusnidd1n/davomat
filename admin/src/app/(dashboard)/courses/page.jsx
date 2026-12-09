@@ -194,16 +194,16 @@ export default function CourseMonitorPage() {
                   style={{
                     background:
                       c.education_type === 'otm'
-                        ? '#e0f2fe'
+                        ? 'var(--primary-light)'
                         : c.education_type === 'qayta_tayyorlov'
-                          ? '#ede9fe'
-                          : '#ecfdf5',
+                          ? 'var(--secondary-light)'
+                          : 'var(--success-light)',
                     color:
                       c.education_type === 'otm'
-                        ? '#0369a1'
+                        ? 'var(--primary)'
                         : c.education_type === 'qayta_tayyorlov'
-                          ? '#6d28d9'
-                          : '#059669'
+                          ? 'var(--secondary)'
+                          : 'var(--success)'
                   }}
                 >
                   {c.educationLabel}

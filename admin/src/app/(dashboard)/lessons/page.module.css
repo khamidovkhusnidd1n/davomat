@@ -12,9 +12,19 @@
   flex-wrap: wrap;
 }
 
+.controls {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1;
+  min-width: 260px;
+  flex-wrap: wrap;
+}
+
 .searchWrapper {
   position: relative;
   flex: 1;
+  min-width: 220px;
   max-width: 400px;
 }
 
@@ -24,6 +34,7 @@
   top: 50%;
   transform: translateY(-50%);
   color: var(--text-muted);
+  pointer-events: none;
 }
 
 .searchWrapper input {
@@ -129,9 +140,9 @@
 }
 
 .deleteBtn:hover {
-  background: #fef2f2 !important;
+  background: var(--error-light) !important;
   color: var(--error) !important;
-  border-color: #fca5a5 !important;
+  border-color: var(--error) !important;
 }
 
 .subjectTopicWrapper {

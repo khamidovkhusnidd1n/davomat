@@ -193,27 +193,46 @@ export function getParaEndTimesMs(lesson) {
  * - Kelajakdagi darslar: 0
  * - Bekor qilingan / O'tkazilmagan darslar: 0
  * - Davomat olingan-olinmaganligi chegirishni to'xtatmaydi
+ * - resetAtMs berilgan bo'lsa, faqat o'sha vaqtdan KEYIN yakunlangan paralar hisoblanadi
  */
-export function getCompletedParasForLesson(lesson, nowMs = Date.now()) {
+export function getCompletedParasForLesson(lesson, nowMs = Date.now(), resetAtMs = null) {
   if (!lesson?.lesson_date) return 0;
   if (lesson.status === 'cancelled' || lesson.status === 'not_held') return 0;
 
   const effectiveParas = getLessonEffectiveParas(lesson);
   if (effectiveParas <= 0) return 0;
 
-  if (lesson.status === 'completed') {
-    return effectiveParas;
-  }
+  const resetMs = typeof resetAtMs === 'number'
+    ? resetAtMs
+    : (resetAtMs ? Date.parse(resetAtMs) : NaN);
+  const hasReset = Number.isFinite(resetMs);
 
   const endTimes = getParaEndTimesMs(lesson);
+
+  if (lesson.status === 'completed') {
+    if (!hasReset) return effectiveParas;
+
+    const lastEndMs = endTimes.length > 0 ? endTimes[endTimes.length - 1] : NaN;
+    const statusUpdMs = lesson.status_updated_at ? Date.parse(lesson.status_updated_at) : NaN;
+
+    if (Number.isFinite(statusUpdMs) && statusUpdMs > resetMs) {
+      return effectiveParas;
+    }
+    if (Number.isFinite(lastEndMs) && lastEndMs > resetMs) {
+      const postResetCount = endTimes.filter((t) => t > resetMs).length;
+      return Math.min(postResetCount, effectiveParas);
+    }
+    return 0;
+  }
+
   if (endTimes.length === 0) return 0;
 
-  const finishedCount = endTimes.filter((t) => nowMs >= t).length;
+  const finishedCount = endTimes.filter((t) => nowMs >= t && (!hasReset || t > resetMs)).length;
   return Math.min(finishedCount, effectiveParas);
 }
 
-export function getLessonDeductedHours(lesson, nowMs = Date.now()) {
-  return getCompletedParasForLesson(lesson, nowMs) * 2;
+export function getLessonDeductedHours(lesson, nowMs = Date.now(), resetAtMs = null) {
+  return getCompletedParasForLesson(lesson, nowMs, resetAtMs) * 2;
 }
 
 /**

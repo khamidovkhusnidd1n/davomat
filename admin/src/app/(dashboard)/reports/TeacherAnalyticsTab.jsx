@@ -282,7 +282,7 @@ export default function TeacherAnalyticsTab() {
                     <table style={{ width: '100%', borderCollapse: 'collapse', height: '100%' }}>
                       <tbody>
                         {rows.map((r, i) => (
-                          <tr key={i} style={{ borderBottom: i === rows.length - 1 ? 'none' : '1px solid #eee' }}>
+                          <tr key={i} style={{ borderBottom: i === rows.length - 1 ? 'none' : '1px solid var(--border)' }}>
                             <td style={{ width: '40%', padding: '12px' }}>{r.subName}</td>
                             <td style={{ width: '35%', padding: '12px' }}>{r.grpName}</td>
                             <td style={{ width: '25%', padding: '12px', textAlign: 'center', fontWeight: 'bold' }}>{r.hours} soat</td>
@@ -296,7 +296,7 @@ export default function TeacherAnalyticsTab() {
             })}
             {filteredData.length === 0 && (
               <tr>
-                <td colSpan={4} style={{ textAlign: 'center', padding: '2rem', color: '#888' }}>
+                <td colSpan={4} style={{ textAlign: 'center', padding: '2rem', color: 'var(--text-muted)' }}>
                   Ma'lumot topilmadi
                 </td>
               </tr>

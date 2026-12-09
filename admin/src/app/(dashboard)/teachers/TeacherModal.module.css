@@ -85,8 +85,8 @@
 }
 
 .deleteRowBtn:hover {
-  background: #fef2f2;
-  color: #ef4444;
+  background: var(--error-light);
+  color: var(--error);
 }
 
 .modalFooter {

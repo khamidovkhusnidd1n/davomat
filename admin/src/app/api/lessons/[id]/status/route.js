@@ -158,7 +158,7 @@ export async function PATCH(req, context) {
               : 'Dars qayta tiklandi'
     );
 
-    await syncSingleLessonWorkload({
+    const syncRes = await syncSingleLessonWorkload({
       supabaseAdmin,
       lesson: { ...updatedLesson, groups: existing.groups },
       organizationId: existing.groups?.organization_id,
@@ -170,7 +170,7 @@ export async function PATCH(req, context) {
       success: true,
       lesson: updatedLesson,
       displayStatus: getLessonDisplayStatus(updatedLesson),
-      deductedHours: getLessonDeductedHours(updatedLesson),
+      deductedHours: syncRes?.expectedHours ?? getLessonDeductedHours(updatedLesson),
     });
   } catch (err) {
     console.error('PATCH /api/lessons/[id]/status error:', err);

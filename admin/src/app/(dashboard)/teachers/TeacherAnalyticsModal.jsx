@@ -7,10 +7,10 @@ import { DEFAULT_TEACHER_MAX_HOURS, formatDateUz, TASHKENT_TZ } from '@/lib/acad
 import styles from './TeacherModal.module.css';
 
 const EVENT_TYPE_BADGES = {
-  deduct: { label: 'Chegirildi', color: '#16a34a', bg: '#dcfce7' },
-  adjust: { label: 'Qayta hisoblandi', color: '#2563eb', bg: '#dbeafe' },
-  reverse: { label: 'Qaytarildi', color: '#dc2626', bg: '#fee2e2' },
-  manual_base: { label: 'Avvalgi soat', color: '#d97706', bg: '#fef3c7' },
+  deduct: { label: 'Chegirildi', color: 'var(--success)', bg: 'var(--success-light)' },
+  adjust: { label: 'Qayta hisoblandi', color: 'var(--primary)', bg: 'var(--primary-light)' },
+  reverse: { label: 'Qaytarildi', color: 'var(--error)', bg: 'var(--error-light)' },
+  manual_base: { label: 'Avvalgi soat', color: 'var(--warning)', bg: 'var(--warning-light)' },
 };
 
 export default function TeacherAnalyticsModal({ isOpen, onClose, teacher, academicYear }) {
@@ -83,32 +83,32 @@ export default function TeacherAnalyticsModal({ isOpen, onClose, teacher, academ
           <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
             <div style={{
               padding: '18px',
-              background: isOverLimit ? '#fef2f2' : '#f0f9ff',
-              border: `2px solid ${isOverLimit ? '#fecaca' : '#bae6fd'}`,
+              background: isOverLimit ? 'var(--error-light)' : 'var(--primary-light)',
+              border: `1px solid ${isOverLimit ? 'var(--error)' : 'var(--primary)'}`,
               borderRadius: '12px',
             }}>
-              <h3 style={{ margin: '0 0 14px 0', color: '#0f172a', textAlign: 'center', fontSize: '1.1rem' }}>
+              <h3 style={{ margin: '0 0 14px 0', color: 'var(--text-primary)', textAlign: 'center', fontSize: '1.1rem' }}>
                 Yillik yuklama holati — {completionPct}% bajarildi
               </h3>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(130px, 1fr))', gap: '12px', textAlign: 'center' }}>
                 <div>
-                  <div style={{ fontSize: '0.78rem', color: '#64748b', textTransform: 'uppercase' }}>Yillik limit</div>
-                  <div style={{ fontSize: '1.3rem', fontWeight: 'bold', color: '#0f172a' }}>{annualLimit} <span style={{ fontSize: '0.9rem', fontWeight: 'normal' }}>soat</span></div>
+                  <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', textTransform: 'uppercase' }}>Yillik limit</div>
+                  <div style={{ fontSize: '1.3rem', fontWeight: 'bold', color: 'var(--text-primary)' }}>{annualLimit} <span style={{ fontSize: '0.9rem', fontWeight: 'normal' }}>soat</span></div>
                 </div>
                 <div>
-                  <div style={{ fontSize: '0.78rem', color: '#64748b', textTransform: 'uppercase' }}>Amalda o'tilgan</div>
-                  <div style={{ fontSize: '1.3rem', fontWeight: 'bold', color: '#0369a1' }}>{actualTaught} <span style={{ fontSize: '0.9rem', fontWeight: 'normal' }}>soat</span></div>
+                  <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', textTransform: 'uppercase' }}>Amalda o'tilgan</div>
+                  <div style={{ fontSize: '1.3rem', fontWeight: 'bold', color: 'var(--primary)' }}>{actualTaught} <span style={{ fontSize: '0.9rem', fontWeight: 'normal' }}>soat</span></div>
                   {manualPrior > 0 && (
-                    <div style={{ fontSize: '0.74rem', color: '#64748b' }}>
+                    <div style={{ fontSize: '0.74rem', color: 'var(--text-secondary)' }}>
                       Avvalgi: {manualPrior} + Tizim: {systemTaught}
                     </div>
                   )}
                 </div>
                 <div>
-                  <div style={{ fontSize: '0.78rem', color: isOverLimit ? '#dc2626' : '#16a34a', textTransform: 'uppercase' }}>
+                  <div style={{ fontSize: '0.78rem', color: isOverLimit ? 'var(--error)' : 'var(--success)', textTransform: 'uppercase' }}>
                     {isOverLimit ? 'Limitdan oshgan' : 'Qolgan yillik limit'}
                   </div>
-                  <div style={{ fontSize: '1.3rem', fontWeight: 'bold', color: isOverLimit ? '#dc2626' : '#16a34a' }}>
+                  <div style={{ fontSize: '1.3rem', fontWeight: 'bold', color: isOverLimit ? 'var(--error)' : 'var(--success)' }}>
                     {isOverLimit ? `+${overLimitHours}` : remainingLimit} <span style={{ fontSize: '0.9rem', fontWeight: 'normal' }}>soat</span>
                   </div>
                 </div>
@@ -116,7 +116,7 @@ export default function TeacherAnalyticsModal({ isOpen, onClose, teacher, academ
             </div>
 
             {analyticsData.length === 0 ? (
-              <p style={{ textAlign: 'center', color: '#64748b', padding: '0.5rem' }}>
+              <p style={{ textAlign: 'center', color: 'var(--text-secondary)', padding: '0.5rem' }}>
                 Tanlangan o'quv yili uchun darslar yoki biriktirilgan fanlar topilmadi.
               </p>
             ) : (
@@ -124,48 +124,48 @@ export default function TeacherAnalyticsModal({ isOpen, onClose, teacher, academ
                 const manualUnassigned = subject.manualBase || 0;
 
                 return (
-                  <div key={subject.subjectId} style={{ border: '1px solid #e2e8f0', borderRadius: '8px', padding: '16px', background: '#f8fafc' }}>
-                    <h4 style={{ margin: '0 0 12px 0', color: '#0f172a', fontSize: '1.05rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                  <div key={subject.subjectId} style={{ border: '1px solid var(--border)', borderRadius: '8px', padding: '16px', background: 'var(--bg-secondary)' }}>
+                    <h4 style={{ margin: '0 0 12px 0', color: 'var(--text-primary)', fontSize: '1.05rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
                       <span>📚 {subject.subjectName}</span>
-                      <span style={{ fontSize: '0.85rem', padding: '4px 8px', borderRadius: '12px', background: '#e2e8f0', color: '#475569' }}>
-                        O'tilgan: <strong>{subject.totalTaught} soat</strong> {subject.limits.total > 0 ? `/ Reja: ${subject.limits.total} soat` : ''}
+                      <span style={{ fontSize: '0.85rem', padding: '4px 10px', borderRadius: '12px', background: 'var(--bg-card)', border: '1px solid var(--border)', color: 'var(--text-secondary)' }}>
+                        O'tilgan: <strong style={{ color: 'var(--text-primary)' }}>{subject.totalTaught} soat</strong> {subject.limits.total > 0 ? `/ Reja: ${subject.limits.total} soat` : ''}
                       </span>
                     </h4>
 
                     {Object.keys(subject.educationTypes).length === 0 ? (
-                      <p style={{ margin: 0, color: '#64748b', fontSize: '0.9rem' }}>Hali hech qaysi guruhga dars o'tilmagan.</p>
+                      <p style={{ margin: 0, color: 'var(--text-secondary)', fontSize: '0.9rem' }}>Hali hech qaysi guruhga dars o'tilmagan.</p>
                     ) : (
                       Object.entries(subject.educationTypes).map(([edType, edData]) => (
-                        <div key={edType} style={{ marginBottom: '12px', background: '#fff', border: '1px solid #cbd5e1', borderRadius: '6px', padding: '12px' }}>
-                          <h5 style={{ margin: '0 0 8px 0', color: '#334155', borderBottom: '1px solid #e2e8f0', paddingBottom: '4px', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px' }}>
+                        <div key={edType} style={{ marginBottom: '12px', background: 'var(--bg-card)', border: '1px solid var(--border)', borderRadius: '6px', padding: '12px' }}>
+                          <h5 style={{ margin: '0 0 8px 0', color: 'var(--text-primary)', borderBottom: '1px solid var(--border)', paddingBottom: '4px', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px' }}>
                             <span>🎓 Ta'lim turi: <strong>{edType}</strong></span>
-                            <span style={{ color: '#64748b', fontWeight: 'normal' }}>Jami: <strong>{edData.totalHours} soat</strong></span>
+                            <span style={{ color: 'var(--text-secondary)', fontWeight: 'normal' }}>Jami: <strong style={{ color: 'var(--text-primary)' }}>{edData.totalHours} soat</strong></span>
                           </h5>
 
-                          <ul style={{ margin: 0, paddingLeft: '20px', color: '#475569', fontSize: '0.95rem' }}>
+                          <ul style={{ margin: 0, paddingLeft: '20px', color: 'var(--text-secondary)', fontSize: '0.95rem' }}>
                             {Object.values(edData.groups).map(g => (
                               <li key={g.groupId} style={{ margin: '8px 0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                                <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                <span style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--text-primary)' }}>
                                   {g.groupName}
                                   {['archived', 'arxiv', 'inactive'].includes(g.status) ? (
-                                    <span style={{ fontSize: '0.75rem', color: '#ef4444', background: '#fee2e2', padding: '2px 6px', borderRadius: '10px' }}>
+                                    <span style={{ fontSize: '0.75rem', color: 'var(--error)', background: 'var(--error-light)', padding: '2px 6px', borderRadius: '10px' }}>
                                       Yakunlangan
                                     </span>
                                   ) : (
-                                    <span style={{ fontSize: '0.75rem', color: '#22c55e', background: '#dcfce7', padding: '2px 6px', borderRadius: '10px' }}>
+                                    <span style={{ fontSize: '0.75rem', color: 'var(--success)', background: 'var(--success-light)', padding: '2px 6px', borderRadius: '10px' }}>
                                       Joriy
                                     </span>
                                   )}
                                 </span>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                                  <div style={{ width: '100px', height: '6px', background: '#e2e8f0', borderRadius: '3px', overflow: 'hidden' }}>
+                                  <div style={{ width: '100px', height: '6px', background: 'var(--bg-secondary)', borderRadius: '3px', overflow: 'hidden' }}>
                                     <div style={{
                                       height: '100%',
-                                      background: subject.limits.total > 0 && g.hours >= subject.limits.total ? '#22c55e' : '#3b82f6',
+                                      background: subject.limits.total > 0 && g.hours >= subject.limits.total ? 'var(--success)' : 'var(--primary)',
                                       width: `${Math.min(100, (g.hours / (subject.limits.total || g.hours || 1)) * 100)}%`
                                     }} />
                                   </div>
-                                  <strong style={{ minWidth: '80px', textAlign: 'right' }}>
+                                  <strong style={{ minWidth: '80px', textAlign: 'right', color: 'var(--text-primary)' }}>
                                     {g.hours} {subject.limits.total > 0 ? `/ ${subject.limits.total}` : ''} soat
                                   </strong>
                                 </div>
@@ -180,17 +180,17 @@ export default function TeacherAnalyticsModal({ isOpen, onClose, teacher, academ
                       <div style={{
                         marginTop: '10px',
                         padding: '10px 12px',
-                        background: '#fef3c7',
-                        border: '1px solid #fde68a',
+                        background: 'var(--warning-light)',
+                        border: '1px solid var(--warning)',
                         borderRadius: '6px',
                         display: 'flex',
                         justifyContent: 'space-between',
                         alignItems: 'center'
                       }}>
-                        <span style={{ color: '#b45309', fontSize: '0.9rem', fontWeight: '500' }}>
+                        <span style={{ color: 'var(--warning)', fontSize: '0.9rem', fontWeight: '500' }}>
                           Avvalgi qo'lda kiritilgan soatlar:
                         </span>
-                        <strong style={{ color: '#b45309', fontSize: '1rem' }}>{manualUnassigned} soat</strong>
+                        <strong style={{ color: 'var(--warning)', fontSize: '1rem' }}>{manualUnassigned} soat</strong>
                       </div>
                     )}
                   </div>
@@ -199,17 +199,17 @@ export default function TeacherAnalyticsModal({ isOpen, onClose, teacher, academ
             )}
 
             {/* Yuklama tranzaksiyalar tarixi */}
-            <div style={{ border: '1px solid #e2e8f0', borderRadius: '8px', padding: '16px', background: '#fff' }}>
-              <h4 style={{ margin: '0 0 12px 0', color: '#0f172a', fontSize: '1rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <div style={{ border: '1px solid var(--border)', borderRadius: '8px', padding: '16px', background: 'var(--bg-card)' }}>
+              <h4 style={{ margin: '0 0 12px 0', color: 'var(--text-primary)', fontSize: '1rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <History size={18} /> Soat chegirish va qaytarish tarixi
               </h4>
 
               {migrationPending ? (
-                <p style={{ margin: 0, color: '#d97706', fontSize: '0.88rem' }}>
+                <p style={{ margin: 0, color: 'var(--warning)', fontSize: '0.88rem' }}>
                   Tarix jadvali (`teacher_workload_transactions`) hali bazada yaratilmagan. SQL migratsiya bajarilgach barcha operatsiyalar yozilib boradi.
                 </p>
               ) : transactions.length === 0 ? (
-                <p style={{ margin: 0, color: '#64748b', fontSize: '0.9rem' }}>
+                <p style={{ margin: 0, color: 'var(--text-secondary)', fontSize: '0.9rem' }}>
                   Ushbu o'quv yilida hali yuklama operatsiyalari qayd etilmagan.
                 </p>
               ) : (
@@ -238,8 +238,8 @@ export default function TeacherAnalyticsModal({ isOpen, onClose, teacher, academ
                           gap: '12px',
                           padding: '10px 12px',
                           borderRadius: '6px',
-                          border: '1px solid #e2e8f0',
-                          background: '#f8fafc',
+                          border: '1px solid var(--border)',
+                          background: 'var(--bg-secondary)',
                           flexWrap: 'wrap',
                         }}
                       >
@@ -256,19 +256,19 @@ export default function TeacherAnalyticsModal({ isOpen, onClose, teacher, academ
                               {badge.label}
                             </span>
                             {tx.subjects?.name && (
-                              <strong style={{ fontSize: '0.88rem', color: '#0f172a' }}>{tx.subjects.name}</strong>
+                              <strong style={{ fontSize: '0.88rem', color: 'var(--text-primary)' }}>{tx.subjects.name}</strong>
                             )}
                             {tx.lessons?.lesson_date && (
-                              <span style={{ fontSize: '0.8rem', color: '#64748b', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                              <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
                                 <Clock size={12} /> Dars: {formatDateUz(tx.lessons.lesson_date)}
                                 {tx.lessons.start_time ? ` (${String(tx.lessons.start_time).slice(0, 5)}-${String(tx.lessons.end_time || '').slice(0, 5)})` : ''}
                               </span>
                             )}
                           </div>
                           {tx.reason && (
-                            <div style={{ fontSize: '0.82rem', color: '#475569' }}>{tx.reason}</div>
+                            <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>{tx.reason}</div>
                           )}
-                          <div style={{ fontSize: '0.75rem', color: '#94a3b8' }}>
+                          <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
                             {createdLabel}{tx.users?.full_name ? ` • Mas'ul: ${tx.users.full_name}` : ''}
                           </div>
                         </div>
@@ -277,12 +277,12 @@ export default function TeacherAnalyticsModal({ isOpen, onClose, teacher, academ
                           <div style={{
                             fontSize: '1.05rem',
                             fontWeight: '700',
-                            color: tx.hours_delta > 0 ? '#16a34a' : '#dc2626',
+                            color: tx.hours_delta > 0 ? 'var(--success)' : 'var(--error)',
                           }}>
                             {deltaSign} soat
                           </div>
                           {tx.total_hours_after !== null && tx.total_hours_after !== undefined && (
-                            <div style={{ fontSize: '0.74rem', color: '#64748b' }}>
+                            <div style={{ fontSize: '0.74rem', color: 'var(--text-secondary)' }}>
                               Dars balansi: {tx.total_hours_after} s
                             </div>
                           )}

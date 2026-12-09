@@ -81,7 +81,9 @@ export default function DashboardLayout({ children }) {
   }, [pathname]);
 
   const getPageTitle = () => {
-    const path = pathname.split('/')[1];
+    const parts = pathname.split('/').filter(Boolean);
+    const path = parts[0];
+    if (path === 'teachers' && parts[1]) return "O'qituvchi kartochkasi";
     switch (path) {
       case 'dashboard': return 'Bosh sahifa';
       case 'students': return 'Tinglovchilar';

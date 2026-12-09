@@ -128,6 +128,16 @@
   overflow: hidden;
 }
 
+.cardNameLink {
+  color: inherit;
+  text-decoration: none;
+  transition: color 0.15s ease;
+}
+
+.cardNameLink:hover {
+  color: var(--primary);
+}
+
 .badgeRow {
   display: flex;
   gap: 6px;

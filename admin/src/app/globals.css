@@ -3,49 +3,50 @@
 :root {
   --font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
 
-  /* Light theme */
-  --bg-primary: #f8fafc;
-  --bg: #f8fafc;
-  --bg-main: #f1f5f9;
-  --bg-secondary: #f1f5f9;
+  /* Light theme — Academic SaaS */
+  --bg-primary: #f4f7fb;
+  --bg: #f4f7fb;
+  --bg-main: #eef3f9;
+  --bg-secondary: #eef3f9;
   --bg-hover: #e2e8f0;
   --bg-card: #ffffff;
   --card-bg: #ffffff;
-  --bg-sidebar: rgba(255, 255, 255, 0.94);
+  --bg-sidebar: #102a5c;
+  --bg-header: #ffffff;
   --text-primary: #0f172a;
   --text: #0f172a;
-  --text-secondary: #64748b;
+  --text-secondary: #475569;
   --text-muted: #94a3b8;
   --border: #e2e8f0;
   --border-light: #f1f5f9;
   --border-color: var(--border);
 
-  --primary: #6366f1;
-  --primary-hover: #4f46e5;
-  --primary-light: rgba(99, 102, 241, 0.1);
-  --primary-rgb: 99, 102, 241;
-  --secondary: #8b5cf6;
-  --secondary-hover: #7c3aed;
-  --secondary-light: rgba(139, 92, 246, 0.12);
-  --info: #3b82f6;
-  --info-light: rgba(59, 130, 246, 0.12);
-  --success: #10b981;
-  --success-light: rgba(16, 185, 129, 0.12);
-  --warning: #f59e0b;
-  --warning-light: rgba(245, 158, 11, 0.12);
-  --error: #ef4444;
-  --error-light: rgba(239, 68, 68, 0.12);
+  --primary: #2563eb;
+  --primary-hover: #1d4ed8;
+  --primary-light: rgba(37, 99, 235, 0.1);
+  --primary-rgb: 37, 99, 235;
+  --secondary: #7c3aed;
+  --secondary-hover: #6d28d9;
+  --secondary-light: rgba(124, 58, 237, 0.1);
+  --info: #0ea5e9;
+  --info-light: rgba(14, 165, 233, 0.12);
+  --success: #16a34a;
+  --success-light: rgba(22, 163, 74, 0.12);
+  --warning: #d97706;
+  --warning-light: rgba(217, 119, 6, 0.12);
+  --error: #dc2626;
+  --error-light: rgba(220, 38, 38, 0.12);
 
-  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
-  --shadow: 0 4px 10px -2px rgba(15, 23, 42, 0.06), 0 2px 4px -2px rgba(15, 23, 42, 0.04);
-  --shadow-lg: 0 10px 25px -5px rgba(15, 23, 42, 0.08), 0 8px 10px -6px rgba(15, 23, 42, 0.04);
-  --shadow-xl: 0 20px 50px -12px rgba(15, 23, 42, 0.14);
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow: 0 4px 14px -2px rgba(15, 23, 42, 0.05), 0 2px 4px -2px rgba(15, 23, 42, 0.03);
+  --shadow-lg: 0 10px 25px -5px rgba(15, 23, 42, 0.07), 0 8px 10px -6px rgba(15, 23, 42, 0.03);
+  --shadow-xl: 0 20px 50px -12px rgba(15, 23, 42, 0.12);
 
-  --radius: 12px;
+  --radius: 14px;
   --radius-lg: 16px;
   --radius-sm: 8px;
 
-  --gradient-primary: linear-gradient(135deg, #6366f1, #8b5cf6);
+  --gradient-primary: linear-gradient(135deg, #2563eb, #1d4ed8);
   --gradient-success: linear-gradient(135deg, #10b981, #059669);
   --gradient-warning: linear-gradient(135deg, #f59e0b, #d97706);
   --gradient-error: linear-gradient(135deg, #ef4444, #dc2626);

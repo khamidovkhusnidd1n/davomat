@@ -5,6 +5,7 @@ import {
   getAcademicYearRange,
   getCurrentAcademicYear,
   getLessonDeductedHours,
+  getLessonDisplayStatus,
   getLessonEffectiveParas,
   getLessonParaCount,
   getLessonPlannedHours,
@@ -191,6 +192,7 @@ export async function computeOrganizationWorkload({
     fetchAllRows(() => {
       const baseCols = `
         id,
+        title,
         teacher_id,
         subject_id,
         group_id,
@@ -499,6 +501,85 @@ export async function computeOrganizationWorkload({
       subjectBreakdown = Object.values(subjectsMap);
     }
 
+    let todayLessons = undefined;
+    let monthlyHours = undefined;
+    let typeBreakdown = undefined;
+    if (includeDetails) {
+      todayLessons = tLessons
+        .filter((l) => l.lesson_date === todayStr)
+        .sort((a, b) => String(a.start_time || '').localeCompare(String(b.start_time || '')))
+        .map((l) => {
+          const deducted = getLessonDeductedHours(l, nowMs, resetAt);
+          return {
+            id: l.id,
+            title: l.title || l.subjects?.name || 'Dars',
+            lesson_date: l.lesson_date,
+            start_time: l.start_time,
+            end_time: l.end_time,
+            lesson_type: l.lesson_type || 'practice',
+            status: l.status || 'scheduled',
+            para_count: getLessonParaCount(l),
+            cancelled_paras: l.cancelled_paras || 0,
+            subject_name: l.subjects?.name || 'Fan biriktirilmagan',
+            group_name: l.groups?.name || 'Guruh',
+            deducted_hours: deducted,
+            display_status: getLessonDisplayStatus(l, nowMs),
+          };
+        });
+
+      const MONTH_ORDER = [
+        { num: '09', label: 'Sen' },
+        { num: '10', label: 'Okt' },
+        { num: '11', label: 'Noy' },
+        { num: '12', label: 'Dek' },
+        { num: '01', label: 'Yan' },
+        { num: '02', label: 'Fev' },
+        { num: '03', label: 'Mar' },
+        { num: '04', label: 'Apr' },
+        { num: '05', label: 'May' },
+        { num: '06', label: 'Iyun' },
+        { num: '07', label: 'Iyul' },
+        { num: '08', label: 'Avg' },
+      ];
+      const monthSums = new Map(MONTH_ORDER.map((m) => [m.num, 0]));
+      let theoryHours = 0;
+      let practiceHours = 0;
+      let fieldHours = 0;
+
+      for (const ts of enrichedSubjects) {
+        const splitManual = (ts.completed_theory_hours || 0) + (ts.completed_practice_hours || 0) > 0;
+        if (splitManual) {
+          theoryHours += ts.completed_theory_hours || 0;
+          practiceHours += ts.completed_practice_hours || 0;
+        } else {
+          practiceHours += ts.completed_hours || 0;
+        }
+      }
+
+      for (const l of tLessons) {
+        const deducted = getLessonDeductedHours(l, nowMs, resetAt);
+        if (deducted <= 0) continue;
+        const mm = String(l.lesson_date || '').slice(5, 7);
+        if (monthSums.has(mm)) {
+          monthSums.set(mm, monthSums.get(mm) + deducted);
+        }
+        if (l.lesson_type === 'theory') theoryHours += deducted;
+        else if (l.lesson_type === 'field') fieldHours += deducted;
+        else practiceHours += deducted;
+      }
+
+      monthlyHours = MONTH_ORDER.map((m) => ({
+        month: m.num,
+        label: m.label,
+        hours: monthSums.get(m.num) || 0,
+      }));
+      typeBreakdown = {
+        theory: theoryHours,
+        practice: practiceHours,
+        field: fieldHours,
+      };
+    }
+
     return {
       id: t.id,
       organization_id: t.organization_id,
@@ -527,6 +608,9 @@ export async function computeOrganizationWorkload({
       total_allocated: annualLimit,
       remaining_hours: remainingLimit,
       ...(subjectBreakdown !== undefined ? { subjectBreakdown } : {}),
+      ...(todayLessons !== undefined ? { todayLessons } : {}),
+      ...(monthlyHours !== undefined ? { monthlyHours } : {}),
+      ...(typeBreakdown !== undefined ? { typeBreakdown } : {}),
     };
   });
 

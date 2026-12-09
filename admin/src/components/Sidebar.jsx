@@ -95,8 +95,13 @@ export default function Sidebar({ isOpen, onClose }) {
   return (
     <aside className={`${styles.sidebar} ${isOpen ? styles.sidebarOpen : ''}`}>
       <div className={styles.logo}>
-        <div className={styles.logoIcon}>D</div>
-        <span className={styles.logoText}>DAVOMAT</span>
+        <div className={styles.logoIcon}>
+          <GraduationCap size={20} />
+        </div>
+        <div className={styles.logoDetails}>
+          <span className={styles.logoText}>Davomat</span>
+          <span className={styles.logoSub}>O&apos;quv jarayoni platformasi</span>
+        </div>
       </div>
 
       <div className={styles.menuWrapper}>

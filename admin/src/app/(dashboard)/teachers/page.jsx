@@ -1,7 +1,8 @@
 'use client';
 import { useState, useEffect } from 'react';
+import Link from 'next/link';
 import { supabase } from '@/lib/supabase';
-import { Search, Plus, Upload, ChevronDown, ChevronUp, Edit, LayoutGrid, TableProperties, Download, Trash2, BarChart2, RotateCcw } from 'lucide-react';
+import { Search, Plus, Upload, ChevronDown, ChevronUp, Edit, LayoutGrid, TableProperties, Download, Trash2, BarChart2, RotateCcw, ExternalLink } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import TeacherImportModal from './TeacherImportModal';
 import TeacherModal from './TeacherModal';
@@ -344,7 +345,11 @@ export default function TeachersPage() {
                     {teacher.full_name.charAt(0).toUpperCase()}
                   </div>
                   <div className={styles.cardInfo}>
-                    <h3 className={styles.cardName} title={teacher.full_name}>{teacher.full_name}</h3>
+                    <h3 className={styles.cardName} title={teacher.full_name}>
+                      <Link href={`/teachers/${teacher.id}`} className={styles.cardNameLink}>
+                        {teacher.full_name}
+                      </Link>
+                    </h3>
                     <div className={styles.badgeRow}>
                       {(teacher.education_type || 'qayta_tayyorlov').split(',').map(s => s.trim()).flatMap(t => t === 'ikkalasi' ? ['qayta_tayyorlov', 'malaka_oshirish'] : [t]).filter((v, i, a) => a.indexOf(v) === i).map((type, idx) => (
                         <span key={idx} className={`${styles.typeBadge} ${type === 'malaka_oshirish' ? styles.malaka : type === 'otm' ? styles.ikkalasi : styles.qayta}`}>
@@ -359,6 +364,13 @@ export default function TeachersPage() {
                     </div>
                   </div>
                   <div className={styles.cardActions}>
+                    <Link
+                      href={`/teachers/${teacher.id}`}
+                      className={`${styles.editBtn} ${styles.analyticsBtn}`}
+                      title="O'qituvchi kartochkasini ochish"
+                    >
+                      <ExternalLink size={15} />
+                    </Link>
                     {canWrite && (
                       <button
                         className={styles.editBtn}
@@ -528,7 +540,9 @@ export default function TeachersPage() {
                     <tr key={teacher.id}>
                       <td>{idx + 1}</td>
                       <td style={{ fontWeight: '600' }}>
-                        {teacher.full_name}
+                        <Link href={`/teachers/${teacher.id}`} className={styles.cardNameLink}>
+                          {teacher.full_name}
+                        </Link>
                         {teacher.degree && (
                           <span className={styles.degreeBadge} style={{ marginLeft: '6px' }}>
                             {teacher.degree}

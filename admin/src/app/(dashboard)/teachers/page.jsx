@@ -468,7 +468,7 @@ export default function TeachersPage() {
                               <td>{ts.subjects?.name || '—'}</td>
                               <td>{ts.total_theory_completed || 0} / {ts.allocated_theory_hours || 0} soat</td>
                               <td>{ts.total_practice_completed || 0} / {ts.allocated_practice_hours || 0} soat</td>
-                              <td>{ts.total_completed || 0} / {(ts.allocated_theory_hours || 0) + (ts.allocated_practice_hours || 0)} soat</td>
+                              <td>{ts.total_completed || 0} / {(ts.allocated_theory_hours || 0) + (ts.allocated_practice_hours || 0) + (ts.allocated_field_hours || 0)} soat</td>
                             </tr>
                           ))}
                           {extraSubjects.map((es, idx) => (

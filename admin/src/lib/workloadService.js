@@ -38,6 +38,7 @@ function isMissingSchemaError(err) {
     msg.includes('status_reason') ||
     msg.includes('workload_reset_at') ||
     msg.includes('status_updated_at') ||
+    msg.includes('allocated_field_hours') ||
     msg.includes('teacher_workload_transactions') ||
     msg.includes('sync_lesson_workload_tx')
   );
@@ -154,7 +155,7 @@ export async function computeOrganizationWorkload({
           academic_year,
           allocated_hours,
           allocated_theory_hours,
-          allocated_practice_hours,
+          allocated_practice_hours${withResetCol ? ',\n          allocated_field_hours' : ''},
           completed_hours,
           completed_theory_hours,
           completed_practice_hours,

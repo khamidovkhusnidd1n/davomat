@@ -8,6 +8,9 @@
 ALTER TABLE public.teachers
   ADD COLUMN IF NOT EXISTS workload_reset_at TIMESTAMPTZ;
 
+ALTER TABLE public.teacher_subjects
+  ADD COLUMN IF NOT EXISTS allocated_field_hours INTEGER NOT NULL DEFAULT 0;
+
 -- Barcha o'qituvchilar uchun reset nuqtasini hozirgi vaqtga qo'yish va limitni 200 ga normallashtirish
 UPDATE public.teachers
 SET

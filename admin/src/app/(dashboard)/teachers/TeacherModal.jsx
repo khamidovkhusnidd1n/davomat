@@ -56,8 +56,7 @@ export default function TeacherModal({ isOpen, onClose, teacher, academicYear, o
           new_subject_name: '',
           allocated_theory_hours: ts.allocated_theory_hours || 0,
           allocated_practice_hours: ts.allocated_practice_hours || 0,
-          completed_theory_hours: ts.completed_theory_hours || 0,
-          completed_practice_hours: ts.completed_practice_hours || 0
+          allocated_field_hours: ts.allocated_field_hours || 0,
         })) || [];
         
         if (subjectsList.length === 0) {
@@ -67,8 +66,7 @@ export default function TeacherModal({ isOpen, onClose, teacher, academicYear, o
             new_subject_name: '',
             allocated_theory_hours: 0,
             allocated_practice_hours: 0,
-            completed_theory_hours: 0,
-            completed_practice_hours: 0
+            allocated_field_hours: 0,
           });
         }
         setAssignedSubjects(subjectsList);
@@ -87,8 +85,7 @@ export default function TeacherModal({ isOpen, onClose, teacher, academicYear, o
             new_subject_name: '',
             allocated_theory_hours: 0,
             allocated_practice_hours: 0,
-            completed_theory_hours: 0,
-            completed_practice_hours: 0
+            allocated_field_hours: 0,
           }
         ]);
       }
@@ -111,7 +108,14 @@ export default function TeacherModal({ isOpen, onClose, teacher, academicYear, o
   const handleAddSubjectRow = () => {
     setAssignedSubjects(prev => [
       ...prev,
-      { id: 'new-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6), subject_id: '', new_subject_name: '', allocated_theory_hours: 0, allocated_practice_hours: 0, completed_theory_hours: 0, completed_practice_hours: 0 }
+      {
+        id: 'new-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+        subject_id: '',
+        new_subject_name: '',
+        allocated_theory_hours: 0,
+        allocated_practice_hours: 0,
+        allocated_field_hours: 0,
+      }
     ]);
   };
 
@@ -191,8 +195,7 @@ export default function TeacherModal({ isOpen, onClose, teacher, academicYear, o
       const hourFields = [
         as.allocated_theory_hours,
         as.allocated_practice_hours,
-        as.completed_theory_hours,
-        as.completed_practice_hours,
+        as.allocated_field_hours,
       ];
       if (hourFields.some(val => {
         const num = Number(val === '' || val === null || val === undefined ? 0 : val);
@@ -241,17 +244,17 @@ export default function TeacherModal({ isOpen, onClose, teacher, academicYear, o
 
         const theoryAlloc = Math.floor(Number(as.allocated_theory_hours) || 0);
         const practiceAlloc = Math.floor(Number(as.allocated_practice_hours) || 0);
-        const theoryComp = Math.floor(Number(as.completed_theory_hours) || 0);
-        const practiceComp = Math.floor(Number(as.completed_practice_hours) || 0);
+        const fieldAlloc = Math.floor(Number(as.allocated_field_hours) || 0);
 
         resolvedRows.push({
           subject_id: finalSubjectId,
-          allocated_hours: theoryAlloc + practiceAlloc,
-          completed_hours: theoryComp + practiceComp,
+          allocated_hours: theoryAlloc + practiceAlloc + fieldAlloc,
+          completed_hours: 0,
           allocated_theory_hours: theoryAlloc,
           allocated_practice_hours: practiceAlloc,
-          completed_theory_hours: theoryComp,
-          completed_practice_hours: practiceComp,
+          allocated_field_hours: fieldAlloc,
+          completed_theory_hours: 0,
+          completed_practice_hours: 0,
         });
       }
 
@@ -291,9 +294,17 @@ export default function TeacherModal({ isOpen, onClose, teacher, academicYear, o
           academic_year: academicYear,
           ...r
         }));
-        const { error: upsertErr } = await supabase
+        let { error: upsertErr } = await supabase
           .from('teacher_subjects')
           .upsert(upsertPayload, { onConflict: 'teacher_id,subject_id,academic_year' });
+
+        if (upsertErr && (upsertErr.code === '42703' || String(upsertErr.message || '').includes('allocated_field_hours'))) {
+          const fallbackPayload = upsertPayload.map(({ allocated_field_hours: _ignored, ...rest }) => rest);
+          const fb = await supabase
+            .from('teacher_subjects')
+            .upsert(fallbackPayload, { onConflict: 'teacher_id,subject_id,academic_year' });
+          upsertErr = fb.error;
+        }
         if (upsertErr) throw upsertErr;
       }
 
@@ -483,13 +494,13 @@ export default function TeacherModal({ isOpen, onClose, teacher, academicYear, o
                       />
                     )}
                   </div>
-                  <div className={styles.hoursCol} style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '6px' }}>
+                  <div className={styles.hoursCol} style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px' }}>
                     <div style={{ display: 'flex', flexDirection: 'column' }}>
-                      <span style={{ fontSize: '0.68rem', color: 'var(--text-secondary)', marginBottom: '2px', whiteSpace: 'nowrap' }}>Nazariy Ajr.</span>
+                      <span style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', marginBottom: '3px', whiteSpace: 'nowrap' }}>Nazariy</span>
                       <input
                         type="number"
                         className="input"
-                        style={{ width: '80px', padding: '10px 8px' }}
+                        style={{ width: '88px', padding: '10px 8px' }}
                         value={as.allocated_theory_hours}
                         onChange={e => handleSubjectChange(index, 'allocated_theory_hours', e.target.value)}
                         min="0"
@@ -497,23 +508,11 @@ export default function TeacherModal({ isOpen, onClose, teacher, academicYear, o
                       />
                     </div>
                     <div style={{ display: 'flex', flexDirection: 'column' }}>
-                      <span style={{ fontSize: '0.68rem', color: 'var(--text-secondary)', marginBottom: '2px', whiteSpace: 'nowrap' }}>Oldin O'tilgan</span>
+                      <span style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', marginBottom: '3px', whiteSpace: 'nowrap' }}>Amaliy</span>
                       <input
                         type="number"
                         className="input"
-                        style={{ width: '80px', padding: '10px 8px' }}
-                        value={as.completed_theory_hours}
-                        onChange={e => handleSubjectChange(index, 'completed_theory_hours', e.target.value)}
-                        min="0"
-                        required
-                      />
-                    </div>
-                    <div style={{ display: 'flex', flexDirection: 'column' }}>
-                      <span style={{ fontSize: '0.68rem', color: 'var(--text-secondary)', marginBottom: '2px', whiteSpace: 'nowrap' }}>Amaliy Ajr.</span>
-                      <input
-                        type="number"
-                        className="input"
-                        style={{ width: '80px', padding: '10px 8px' }}
+                        style={{ width: '88px', padding: '10px 8px' }}
                         value={as.allocated_practice_hours}
                         onChange={e => handleSubjectChange(index, 'allocated_practice_hours', e.target.value)}
                         min="0"
@@ -521,13 +520,13 @@ export default function TeacherModal({ isOpen, onClose, teacher, academicYear, o
                       />
                     </div>
                     <div style={{ display: 'flex', flexDirection: 'column' }}>
-                      <span style={{ fontSize: '0.68rem', color: 'var(--text-secondary)', marginBottom: '2px', whiteSpace: 'nowrap' }}>Oldin O'tilgan</span>
+                      <span style={{ fontSize: '0.72rem', color: 'var(--text-secondary)', marginBottom: '3px', whiteSpace: 'nowrap' }}>Ko&apos;chma</span>
                       <input
                         type="number"
                         className="input"
-                        style={{ width: '80px', padding: '10px 8px' }}
-                        value={as.completed_practice_hours}
-                        onChange={e => handleSubjectChange(index, 'completed_practice_hours', e.target.value)}
+                        style={{ width: '88px', padding: '10px 8px' }}
+                        value={as.allocated_field_hours}
+                        onChange={e => handleSubjectChange(index, 'allocated_field_hours', e.target.value)}
                         min="0"
                         required
                       />

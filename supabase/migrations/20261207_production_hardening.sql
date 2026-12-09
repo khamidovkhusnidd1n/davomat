@@ -661,7 +661,75 @@ $$;
 REVOKE ALL ON FUNCTION public.generate_lessons_for_week(DATE, UUID, UUID) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.generate_lessons_for_week(DATE, UUID, UUID) TO authenticated, service_role;
 
--- 4.7 log_security_event (faqat service_role orqali chaqiriladi)
+-- 4.7 get_my_accessible_group_ids() & get_my_monitored_user_ids()
+CREATE OR REPLACE FUNCTION public.get_my_accessible_group_ids()
+RETURNS UUID[]
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_uid  UUID := auth.uid();
+  v_role TEXT;
+  v_org  UUID;
+  v_ids  UUID[];
+BEGIN
+  IF v_uid IS NULL THEN
+    RETURN '{}'::uuid[];
+  END IF;
+
+  SELECT role, organization_id INTO v_role, v_org
+  FROM public.users
+  WHERE id = v_uid
+  LIMIT 1;
+
+  IF v_role IN ('sysadmin', 'admin', 'director', 'academic') THEN
+    SELECT COALESCE(ARRAY_AGG(id), '{}'::uuid[]) INTO v_ids
+    FROM public.groups
+    WHERE organization_id = v_org;
+  ELSIF v_role IN ('nazoratchi', 'monitor') THEN
+    SELECT COALESCE(ARRAY_AGG(id), '{}'::uuid[]) INTO v_ids
+    FROM public.groups
+    WHERE organization_id = v_org
+      AND (nazoratchi_id = v_uid OR monitor_id = v_uid);
+  ELSIF v_role = 'student' THEN
+    SELECT COALESCE(ARRAY_AGG(DISTINCT s.group_id), '{}'::uuid[]) INTO v_ids
+    FROM public.students s
+    JOIN public.groups g ON g.id = s.group_id
+    WHERE s.user_id = v_uid
+      AND g.organization_id = v_org;
+  ELSE
+    v_ids := '{}'::uuid[];
+  END IF;
+
+  RETURN COALESCE(v_ids, '{}'::uuid[]);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.get_my_accessible_group_ids() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.get_my_accessible_group_ids() TO authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.get_my_monitored_user_ids()
+RETURNS UUID[]
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+  SELECT COALESCE(ARRAY_AGG(DISTINCT s.user_id), '{}'::uuid[])
+  FROM public.students s
+  JOIN public.groups g ON g.id = s.group_id
+  WHERE g.monitor_id = auth.uid()
+    AND g.organization_id = (
+      SELECT organization_id FROM public.users WHERE id = auth.uid() LIMIT 1
+    );
+$$;
+
+REVOKE ALL ON FUNCTION public.get_my_monitored_user_ids() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.get_my_monitored_user_ids() TO authenticated, service_role;
+
+-- 4.8 log_security_event (faqat service_role orqali chaqiriladi)
 CREATE OR REPLACE FUNCTION public.log_security_event(
   p_event_type text,
   p_username text,
@@ -748,7 +816,7 @@ CREATE POLICY "org_update_admin"
     AND public.get_my_role() IN ('sysadmin', 'admin')
   );
 
--- 5.3 USERS (shaxsiy ma'lumotlarni himoyalash + sysadmin vakolatlari)
+-- 5.3 USERS (shaxsiy ma'lumotlarni himoyalash + sysadmin vakolatlari, rekursiyasiz)
 CREATE POLICY "users_select_scoped"
   ON public.users FOR SELECT TO authenticated
   USING (
@@ -760,14 +828,7 @@ CREATE POLICY "users_select_scoped"
     OR (
       organization_id = public.get_my_organization_id()
       AND public.get_my_role() = 'monitor'
-      AND EXISTS (
-        SELECT 1
-        FROM public.students s
-        JOIN public.groups g ON g.id = s.group_id
-        WHERE s.user_id = public.users.id
-          AND g.monitor_id = auth.uid()
-          AND g.organization_id = public.get_my_organization_id()
-      )
+      AND id = ANY(public.get_my_monitored_user_ids())
     )
   );
 
@@ -825,18 +886,7 @@ CREATE POLICY "users_delete_admin"
 CREATE POLICY "groups_select_scoped"
   ON public.groups FOR SELECT TO authenticated
   USING (
-    organization_id = public.get_my_organization_id()
-    AND (
-      public.get_my_role() IN ('sysadmin', 'admin', 'director', 'academic')
-      OR (public.get_my_role() IN ('nazoratchi', 'monitor') AND (nazoratchi_id = auth.uid() OR monitor_id = auth.uid()))
-      OR (
-        public.get_my_role() = 'student'
-        AND EXISTS (
-          SELECT 1 FROM public.students s
-          WHERE s.group_id = public.groups.id AND s.user_id = auth.uid()
-        )
-      )
-    )
+    id = ANY(public.get_my_accessible_group_ids())
   );
 
 CREATE POLICY "groups_insert_staff"
@@ -868,19 +918,7 @@ CREATE POLICY "groups_delete_staff"
 CREATE POLICY "schedules_select_scoped"
   ON public.schedules FOR SELECT TO authenticated
   USING (
-    EXISTS (
-      SELECT 1 FROM public.groups g
-      WHERE g.id = schedules.group_id
-        AND g.organization_id = public.get_my_organization_id()
-        AND (
-          public.get_my_role() IN ('sysadmin', 'admin', 'director', 'academic')
-          OR (public.get_my_role() IN ('nazoratchi', 'monitor') AND (g.nazoratchi_id = auth.uid() OR g.monitor_id = auth.uid()))
-          OR (
-            public.get_my_role() = 'student'
-            AND EXISTS (SELECT 1 FROM public.students s WHERE s.group_id = g.id AND s.user_id = auth.uid())
-          )
-        )
-    )
+    group_id = ANY(public.get_my_accessible_group_ids())
   );
 
 CREATE POLICY "schedules_insert_staff"
@@ -920,27 +958,18 @@ CREATE POLICY "schedules_delete_staff"
     )
   );
 
--- 5.6 STUDENTS (rekursiyasiz: student faqat o'z yozuvini ko'radi)
+-- 5.6 STUDENTS (rekursiyasiz)
 CREATE POLICY "students_select_scoped"
   ON public.students FOR SELECT TO authenticated
   USING (
-    CASE
-      WHEN public.get_my_role() IN ('sysadmin', 'admin', 'director', 'academic') THEN
-        EXISTS (
-          SELECT 1 FROM public.groups g
-          WHERE g.id = students.group_id AND g.organization_id = public.get_my_organization_id()
-        )
-      WHEN public.get_my_role() IN ('nazoratchi', 'monitor') THEN
-        EXISTS (
-          SELECT 1 FROM public.groups g
-          WHERE g.id = students.group_id
-            AND g.organization_id = public.get_my_organization_id()
-            AND (g.nazoratchi_id = auth.uid() OR g.monitor_id = auth.uid())
-        )
-      WHEN public.get_my_role() = 'student' THEN
-        students.user_id = auth.uid()
-      ELSE false
-    END
+    (
+      public.get_my_role() IN ('sysadmin', 'admin', 'director', 'academic', 'nazoratchi', 'monitor')
+      AND group_id = ANY(public.get_my_accessible_group_ids())
+    )
+    OR (
+      public.get_my_role() = 'student'
+      AND user_id = auth.uid()
+    )
   );
 
 CREATE POLICY "students_insert_staff"
@@ -984,19 +1013,7 @@ CREATE POLICY "students_delete_staff"
 CREATE POLICY "lessons_select_scoped"
   ON public.lessons FOR SELECT TO authenticated
   USING (
-    EXISTS (
-      SELECT 1 FROM public.groups g
-      WHERE g.id = lessons.group_id
-        AND g.organization_id = public.get_my_organization_id()
-        AND (
-          public.get_my_role() IN ('sysadmin', 'admin', 'director', 'academic')
-          OR (public.get_my_role() IN ('nazoratchi', 'monitor') AND (g.nazoratchi_id = auth.uid() OR g.monitor_id = auth.uid()))
-          OR (
-            public.get_my_role() = 'student'
-            AND EXISTS (SELECT 1 FROM public.students s WHERE s.group_id = g.id AND s.user_id = auth.uid())
-          )
-        )
-    )
+    group_id = ANY(public.get_my_accessible_group_ids())
   );
 
 CREATE POLICY "lessons_insert_scoped"
@@ -1053,19 +1070,11 @@ CREATE POLICY "attendance_select_scoped"
   ON public.attendance FOR SELECT TO authenticated
   USING (
     CASE
-      WHEN public.get_my_role() IN ('sysadmin', 'admin', 'director', 'academic') THEN
+      WHEN public.get_my_role() IN ('sysadmin', 'admin', 'director', 'academic', 'nazoratchi', 'monitor') THEN
         EXISTS (
           SELECT 1 FROM public.lessons l
-          JOIN public.groups g ON g.id = l.group_id
-          WHERE l.id = attendance.lesson_id AND g.organization_id = public.get_my_organization_id()
-        )
-      WHEN public.get_my_role() IN ('nazoratchi', 'monitor') THEN
-        EXISTS (
-          SELECT 1 FROM public.lessons l
-          JOIN public.groups g ON g.id = l.group_id
           WHERE l.id = attendance.lesson_id
-            AND g.organization_id = public.get_my_organization_id()
-            AND (g.nazoratchi_id = auth.uid() OR g.monitor_id = auth.uid())
+            AND l.group_id = ANY(public.get_my_accessible_group_ids())
         )
       WHEN public.get_my_role() = 'student' THEN
         EXISTS (

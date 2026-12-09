@@ -42,11 +42,18 @@ export default function Login() {
         throw signInError;
       }
 
-      const { data: userData } = await supabase
+      const { data: userData, error: roleError } = await supabase
         .from('users')
         .select('role')
         .eq('id', data.user.id)
         .single();
+
+      if (roleError) {
+        console.error('Role fetch error:', roleError);
+        await supabase.auth.signOut();
+        setError("Profil ma'lumotlarini o'qishda xatolik yuz berdi: " + roleError.message);
+        return;
+      }
 
       if (!userData || !ADMIN_PANEL_ROLES.includes(userData.role)) {
         if (data.session?.access_token) {

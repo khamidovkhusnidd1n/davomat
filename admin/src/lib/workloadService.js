@@ -503,30 +503,38 @@ export async function computeOrganizationWorkload({
     }
 
     let todayLessons = undefined;
+    let allLessons = undefined;
     let monthlyHours = undefined;
     let typeBreakdown = undefined;
     if (includeDetails) {
+      const mapLessonDetail = (l) => ({
+        id: l.id,
+        title: l.title || l.subjects?.name || 'Dars',
+        lesson_date: l.lesson_date,
+        start_time: l.start_time,
+        end_time: l.end_time,
+        lesson_type: l.lesson_type || 'practice',
+        status: l.status || 'scheduled',
+        para_count: getLessonParaCount(l),
+        cancelled_paras: l.cancelled_paras || 0,
+        subject_name: l.subjects?.name || 'Fan biriktirilmagan',
+        group_name: l.groups?.name || 'Guruh',
+        deducted_hours: getLessonDeductedHours(l, nowMs, resetAt),
+        display_status: getLessonDisplayStatus(l, nowMs),
+      });
+
+      allLessons = [...tLessons]
+        .sort((a, b) => {
+          const dCmp = String(b.lesson_date || '').localeCompare(String(a.lesson_date || ''));
+          if (dCmp !== 0) return dCmp;
+          return String(a.start_time || '').localeCompare(String(b.start_time || ''));
+        })
+        .map(mapLessonDetail);
+
       todayLessons = tLessons
         .filter((l) => l.lesson_date === todayStr)
         .sort((a, b) => String(a.start_time || '').localeCompare(String(b.start_time || '')))
-        .map((l) => {
-          const deducted = getLessonDeductedHours(l, nowMs, resetAt);
-          return {
-            id: l.id,
-            title: l.title || l.subjects?.name || 'Dars',
-            lesson_date: l.lesson_date,
-            start_time: l.start_time,
-            end_time: l.end_time,
-            lesson_type: l.lesson_type || 'practice',
-            status: l.status || 'scheduled',
-            para_count: getLessonParaCount(l),
-            cancelled_paras: l.cancelled_paras || 0,
-            subject_name: l.subjects?.name || 'Fan biriktirilmagan',
-            group_name: l.groups?.name || 'Guruh',
-            deducted_hours: deducted,
-            display_status: getLessonDisplayStatus(l, nowMs),
-          };
-        });
+        .map(mapLessonDetail);
 
       const MONTH_ORDER = [
         { num: '09', label: 'Sen' },
@@ -610,6 +618,7 @@ export async function computeOrganizationWorkload({
       remaining_hours: remainingLimit,
       ...(subjectBreakdown !== undefined ? { subjectBreakdown } : {}),
       ...(todayLessons !== undefined ? { todayLessons } : {}),
+      ...(allLessons !== undefined ? { allLessons } : {}),
       ...(monthlyHours !== undefined ? { monthlyHours } : {}),
       ...(typeBreakdown !== undefined ? { typeBreakdown } : {}),
     };

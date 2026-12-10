@@ -44,6 +44,36 @@ const EDU_LABELS = {
   ikkalasi: 'Malaka oshirish, Qayta tayyorlov',
 };
 
+const UZ_MONTHS = [
+  'yanvar', 'fevral', 'mart', 'aprel', 'may', 'iyun',
+  'iyul', 'avgust', 'sentabr', 'oktabr', 'noyabr', 'dekabr',
+];
+const UZ_WEEKDAYS = [
+  'Yakshanba', 'Dushanba', 'Seshanba', 'Chorshanba', 'Payshanba', 'Juma', 'Shanba',
+];
+
+function formatTodayUzDisplay() {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: TASHKENT_TZ,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date()).split('-');
+  const y = Number(parts[0]);
+  const m = Number(parts[1]) - 1;
+  const d = Number(parts[2]);
+  const weekday = UZ_WEEKDAYS[new Date(Date.UTC(y, m, d)).getUTCDay()] || '';
+  return `${d}-${UZ_MONTHS[m] || ''}, ${weekday}`;
+}
+
+const STATUS_CARDS = [
+  { code: 'scheduled', title: 'Rejalashtirilgan', desc: 'Jadvalda bor', color: '#2563eb', bg: 'rgba(37, 99, 235, 0.08)', Icon: Calendar },
+  { code: 'in_progress', title: 'Jarayonda', desc: "Hozir o'tilmoqda", color: '#d97706', bg: 'rgba(217, 119, 6, 0.08)', Icon: Play },
+  { code: 'completed', title: "O'tkazildi", desc: 'Soat hisobga olindi', color: '#16a34a', bg: 'rgba(22, 163, 74, 0.08)', Icon: CheckCircle2 },
+  { code: 'cancelled', title: 'Bekor qilindi', desc: 'Soat hisoblanmaydi', color: '#dc2626', bg: 'rgba(220, 38, 38, 0.08)', Icon: Ban },
+  { code: 'not_held', title: "O'tkazilmadi", desc: 'Soat hisoblanmaydi', color: 'var(--text-secondary)', bg: 'var(--bg-secondary)', Icon: XCircle },
+];
+
 export default function TeacherKartochkaPage({ params }) {
   const resolvedParams = use(params);
   const teacherId = resolvedParams?.id;
@@ -56,6 +86,7 @@ export default function TeacherKartochkaPage({ params }) {
   const [transactions, setTransactions] = useState([]);
   const [openMenuLessonId, setOpenMenuLessonId] = useState(null);
   const [updatingLessonId, setUpdatingLessonId] = useState(null);
+  const [selectedStatusFilter, setSelectedStatusFilter] = useState(null);
   const [userRole, setUserRole] = useState(null);
 
   useEffect(() => {
@@ -154,9 +185,20 @@ export default function TeacherKartochkaPage({ params }) {
     annualLimit > 0 ? Number(((actualTaught / annualLimit) * 100).toFixed(1)) : 0
   );
   const todayLessons = teacher.todayLessons || [];
+  const allLessons = teacher.allLessons || [];
   const monthlyHours = teacher.monthlyHours || [];
   const typeBreakdown = teacher.typeBreakdown || { theory: 0, practice: 0, field: 0 };
   const subjectBreakdown = teacher.subjectBreakdown || [];
+
+  const statusCounts = allLessons.reduce((acc, l) => {
+    const code = l.display_status?.code || l.status || 'scheduled';
+    acc[code] = (acc[code] || 0) + 1;
+    return acc;
+  }, {});
+
+  const filteredStatusLessons = selectedStatusFilter
+    ? allLessons.filter((l) => (l.display_status?.code || l.status || 'scheduled') === selectedStatusFilter)
+    : [];
 
   const todayParas = todayLessons.reduce((sum, l) => sum + (l.para_count || 1), 0);
   const todayPlannedHours = todayParas * 2;
@@ -166,12 +208,7 @@ export default function TeacherKartochkaPage({ params }) {
     month: '2-digit',
   }).format(new Date());
 
-  const todayDisplayDate = new Date().toLocaleDateString('uz-UZ', {
-    timeZone: TASHKENT_TZ,
-    day: 'numeric',
-    month: 'long',
-    weekday: 'long',
-  });
+  const todayDisplayDate = formatTodayUzDisplay();
 
   const canChangeStatus = ['sysadmin', 'admin', 'academic', 'nazoratchi'].includes(userRole);
 
@@ -399,41 +436,113 @@ export default function TeacherKartochkaPage({ params }) {
               )}
             </div>
 
-            {/* 5 Status Legend */}
+            {/* 5 Status Filter Cards */}
             <div className={styles.panelCard}>
               <div className={styles.panelHeader}>
                 <h2 className={styles.panelTitle}>
                   <Clock size={18} style={{ color: 'var(--primary)' }} />
                   Dars holatlari
                 </h2>
+                {selectedStatusFilter && (
+                  <button
+                    type="button"
+                    className={styles.panelLinkBtn}
+                    onClick={() => setSelectedStatusFilter(null)}
+                  >
+                    Filtrni yopish
+                  </button>
+                )}
               </div>
               <div className={styles.legendGrid}>
-                <div className={styles.legendItem} style={{ background: 'rgba(37, 99, 235, 0.06)' }}>
-                  <Calendar size={18} style={{ color: '#2563eb' }} />
-                  <div className={styles.legendTitle} style={{ color: '#2563eb' }}>Rejalashtirilgan</div>
-                  <div className={styles.legendDesc}>Jadvalda bor</div>
-                </div>
-                <div className={styles.legendItem} style={{ background: 'rgba(217, 119, 6, 0.08)' }}>
-                  <Play size={18} style={{ color: '#d97706' }} />
-                  <div className={styles.legendTitle} style={{ color: '#d97706' }}>Jarayonda</div>
-                  <div className={styles.legendDesc}>Hozir o&apos;tilmoqda</div>
-                </div>
-                <div className={styles.legendItem} style={{ background: 'rgba(22, 163, 74, 0.08)' }}>
-                  <CheckCircle2 size={18} style={{ color: '#16a34a' }} />
-                  <div className={styles.legendTitle} style={{ color: '#16a34a' }}>O&apos;tkazildi</div>
-                  <div className={styles.legendDesc}>Soat hisobga olindi</div>
-                </div>
-                <div className={styles.legendItem} style={{ background: 'rgba(220, 38, 38, 0.08)' }}>
-                  <Ban size={18} style={{ color: '#dc2626' }} />
-                  <div className={styles.legendTitle} style={{ color: '#dc2626' }}>Bekor qilindi</div>
-                  <div className={styles.legendDesc}>Soat hisoblanmaydi</div>
-                </div>
-                <div className={styles.legendItem} style={{ background: 'var(--bg-secondary)' }}>
-                  <XCircle size={18} style={{ color: 'var(--text-secondary)' }} />
-                  <div className={styles.legendTitle}>O&apos;tkazilmadi</div>
-                  <div className={styles.legendDesc}>Soat hisoblanmaydi</div>
-                </div>
+                {STATUS_CARDS.map(({ code, title, desc, color, bg, Icon }) => {
+                  const isSelected = selectedStatusFilter === code;
+                  const count = statusCounts[code] || 0;
+                  return (
+                    <button
+                      key={code}
+                      type="button"
+                      className={`${styles.legendItem} ${isSelected ? styles.legendItemActive : ''}`}
+                      style={{ background: bg }}
+                      onClick={() => setSelectedStatusFilter(isSelected ? null : code)}
+                    >
+                      <Icon size={18} style={{ color }} />
+                      <div className={styles.legendTitle} style={{ color }}>{title}</div>
+                      <div className={styles.legendDesc}>{desc}</div>
+                      <span className={styles.legendCount}>{count} ta</span>
+                    </button>
+                  );
+                })}
               </div>
+
+              {selectedStatusFilter && (
+                <div className={styles.filteredLessonsWrap}>
+                  <div className={styles.filteredHeader}>
+                    <span>
+                      {STATUS_CARDS.find((s) => s.code === selectedStatusFilter)?.title} darslar ({filteredStatusLessons.length} ta)
+                    </span>
+                  </div>
+                  {filteredStatusLessons.length === 0 ? (
+                    <div className={styles.emptyBox}>Ushbu holatda darslar topilmadi</div>
+                  ) : (
+                    filteredStatusLessons.slice(0, 20).map((l) => {
+                      const ds = l.display_status || { label: 'Rejalashtirilgan', color: '#64748b', bg: 'rgba(100,116,139,0.14)' };
+                      const typeLabel = l.lesson_type === 'theory' ? 'Nazariy' : l.lesson_type === 'field' ? "Ko'chma" : 'Amaliy';
+                      const menuKey = `filter-${l.id}`;
+                      return (
+                        <div key={l.id} className={styles.lessonRow}>
+                          <span className={styles.timelineDot} style={{ background: ds.color }} />
+                          <span className={styles.lessonTime}>
+                            {formatDateUz(l.lesson_date)}
+                          </span>
+                          <div style={{ minWidth: 0 }}>
+                            <div className={styles.lessonTitle}>
+                              {String(l.start_time || '').slice(0, 5)}–{String(l.end_time || '').slice(0, 5)} ({typeLabel}) • {l.subject_name}
+                            </div>
+                            <div className={styles.lessonSub}>
+                              {l.group_name} · {l.title}
+                            </div>
+                          </div>
+                          <span className={styles.statusPill} style={{ color: ds.color, background: ds.bg }}>
+                            {ds.label}
+                          </span>
+                          <span className={styles.hoursTag}>
+                            {l.deducted_hours > 0 ? `-${l.deducted_hours} soat` : '0 soat'}
+                          </span>
+                          {canChangeStatus && (
+                            <div className={styles.statusMenuWrap}>
+                              <button
+                                type="button"
+                                className={styles.iconActionBtn}
+                                disabled={updatingLessonId === l.id}
+                                onClick={() => setOpenMenuLessonId(openMenuLessonId === menuKey ? null : menuKey)}
+                                title="Dars holatini o'zgartirish"
+                              >
+                                <MoreVertical size={15} />
+                              </button>
+                              {openMenuLessonId === menuKey && (
+                                <div className={styles.statusDropdown}>
+                                  <button type="button" className={styles.dropdownItem} onClick={() => handleStatusChange(l.id, 'completed')}>
+                                    ✅ O&apos;tkazildi
+                                  </button>
+                                  <button type="button" className={styles.dropdownItem} onClick={() => handleStatusChange(l.id, 'cancelled')}>
+                                    🚫 Bekor qilindi
+                                  </button>
+                                  <button type="button" className={styles.dropdownItem} onClick={() => handleStatusChange(l.id, 'not_held')}>
+                                    ❌ O&apos;tkazilmadi
+                                  </button>
+                                  <button type="button" className={styles.dropdownItem} onClick={() => handleStatusChange(l.id, 'scheduled')}>
+                                    🔄 Qayta tiklash
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Yuklama Hisoboti */}

@@ -100,7 +100,7 @@ export default function Sidebar({ isOpen, onClose }) {
         </div>
         <div className={styles.logoDetails}>
           <span className={styles.logoText}>Davomat</span>
-          <span className={styles.logoSub}>O&apos;quv jarayoni platformasi</span>
+          <span className={styles.logoSub}>Malaka oshirish o&apos;quv platformasi</span>
         </div>
       </div>
 

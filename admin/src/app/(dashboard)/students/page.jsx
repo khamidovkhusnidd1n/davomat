@@ -150,10 +150,10 @@ export default function StudentsPage() {
           />
         </div>
         
-        <div style={{ display: 'flex', gap: '0.5rem' }}>
-          <select 
-            className="input" 
-            style={{ maxWidth: '180px' }}
+        <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
+          <select
+            className="input"
+            style={{ width: 'auto', minWidth: '185px' }}
             value={filterBot}
             onChange={(e) => setFilterBot(e.target.value)}
           >
@@ -162,9 +162,9 @@ export default function StudentsPage() {
             <option value="not_connected">Botga ulanmaganlar</option>
           </select>
 
-          <select 
-            className="input" 
-            style={{ maxWidth: '180px' }}
+          <select
+            className="input"
+            style={{ width: 'auto', minWidth: '200px' }}
             value={selectedGroupFilter}
             onChange={(e) => setSelectedGroupFilter(e.target.value)}
           >

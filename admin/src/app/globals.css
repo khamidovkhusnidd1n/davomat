@@ -11,7 +11,7 @@
   --bg-hover: #e2e8f0;
   --bg-card: #ffffff;
   --card-bg: #ffffff;
-  --bg-sidebar: #102a5c;
+  --bg-sidebar: #f8fafc;
   --bg-header: #ffffff;
   --text-primary: #0f172a;
   --text: #0f172a;
@@ -58,6 +58,7 @@
   --bg: #0f131a;
   --bg-main: #151a24;
   --bg-sidebar: #131822;
+  --bg-header: #131822;
   --bg-card: #181f2c;
   --card-bg: #181f2c;
   --bg-secondary: #202838;

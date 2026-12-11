@@ -15,18 +15,18 @@
 }
 
 .logo {
-  height: 72px;
+  height: 62px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  padding: 0 20px;
-  gap: 12px;
+  padding: 0 16px;
+  gap: 10px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.1);
 }
 
 .logoIcon {
-  width: 38px;
-  height: 38px;
+  width: 36px;
+  height: 36px;
   background: linear-gradient(135deg, #3b82f6, #2563eb);
   border-radius: 10px;
   display: flex;
@@ -34,7 +34,7 @@
   justify-content: center;
   color: white;
   font-weight: 800;
-  font-size: 18px;
+  font-size: 17px;
   box-shadow: 0 4px 12px rgba(37, 99, 235, 0.4);
   flex-shrink: 0;
 }
@@ -46,7 +46,7 @@
 }
 
 .logoText {
-  font-size: 17px;
+  font-size: 16.5px;
   font-weight: 700;
   letter-spacing: 0.4px;
   color: #ffffff;
@@ -54,18 +54,16 @@
 }
 
 .logoSub {
-  font-size: 11px;
-  color: rgba(191, 219, 254, 0.78);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  font-size: 10.5px;
+  line-height: 1.25;
+  color: rgba(191, 219, 254, 0.82);
 }
 
 .menuWrapper {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 18px 14px;
+  padding: 12px 12px;
 }
 
 .menuWrapper::-webkit-scrollbar {
@@ -82,31 +80,31 @@
 }
 
 .navGroup {
-  margin-bottom: 22px;
+  margin-bottom: 12px;
 }
 
 .navLabel {
   display: block;
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 600;
   color: rgba(191, 219, 254, 0.55);
   text-transform: uppercase;
   letter-spacing: 0.08em;
-  margin-bottom: 8px;
+  margin-bottom: 5px;
   padding-left: 12px;
 }
 
 .navItem {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 10px 14px;
-  color: rgba(226, 232, 240, 0.85);
+  gap: 10px;
+  padding: 8px 12px;
+  color: rgba(226, 232, 240, 0.86);
   text-decoration: none;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 500;
-  border-radius: 10px;
-  margin-bottom: 4px;
+  border-radius: 9px;
+  margin-bottom: 2px;
   transition: all 0.18s ease;
 }
 

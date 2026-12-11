@@ -141,13 +141,14 @@
 .studentInfo {
   display: flex;
   align-items: center;
-  gap: 12px;
-  flex: 2;
+  gap: 10px;
+  flex: 1.6;
+  min-width: 0;
 }
 
 .studentAvatar {
-  width: 36px;
-  height: 36px;
+  width: 34px;
+  height: 34px;
   flex-shrink: 0;
   border-radius: 50%;
   overflow: hidden;
@@ -155,7 +156,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 2px 2px 5px rgba(0,0,0,0.4), -2px -2px 5px rgba(255,255,255,0.03);
+  box-shadow: var(--shadow-sm);
 }
 
 .studentAvatar img {
@@ -172,25 +173,30 @@
 
 .studentName {
   font-weight: 600;
-  font-size: 14px;
+  font-size: 13.5px;
+  line-height: 1.3;
   color: var(--text-primary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 
 .studentProgressWrapper {
-  flex: 1;
+  flex: 0 0 112px;
   display: flex;
   align-items: center;
-  gap: 12px;
-  justify-content: center;
+  gap: 8px;
+  justify-content: flex-end;
 }
 
 .studentProgressBar {
-  flex: 1;
+  width: 60px;
+  flex: 0 0 60px;
   height: 6px;
   background: var(--bg-primary);
   border-radius: 4px;
   overflow: hidden;
-  box-shadow: inset 1px 1px 3px rgba(0,0,0,0.5);
 }
 
 .studentProgressFill {
@@ -200,17 +206,20 @@
 }
 
 .studentProgressText {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 700;
   color: var(--text-secondary);
-  min-width: 35px;
+  min-width: 36px;
+  text-align: right;
 }
 
 .studentStatus {
-  flex: 1;
+  flex: 0 0 auto;
+  min-width: 68px;
   text-align: right;
   font-size: 12px;
   font-weight: 600;
+  white-space: nowrap;
 }
 
 .viewAllBtn {

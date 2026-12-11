@@ -180,9 +180,11 @@
   color: var(--text-primary);
 }
 
-.tabActive {
-  background: var(--primary);
+.tabActive,
+.tabActive:hover {
+  background: var(--primary) !important;
   color: #fff !important;
+  border-color: var(--primary) !important;
   font-weight: 600;
   box-shadow: 0 3px 10px rgba(37, 99, 235, 0.25);
 }
@@ -588,8 +590,14 @@
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 12px;
   font-size: 0.84rem;
   color: var(--text-secondary);
+}
+
+.donutLegendRow strong {
+  color: var(--text-primary);
+  white-space: nowrap;
 }
 
 .donutLegendLabel {

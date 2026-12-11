@@ -20,6 +20,26 @@
   margin: 0;
 }
 
+.searchWrapper {
+  position: relative;
+  flex: 1;
+  min-width: 220px;
+  max-width: 300px;
+}
+
+.searchIcon {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.searchWrapper input {
+  padding-left: 38px !important;
+}
+
 .tabs {
   display: flex;
   gap: 8px;

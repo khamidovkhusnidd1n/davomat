@@ -150,10 +150,10 @@ export default function StudentsPage() {
           />
         </div>
         
-        <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
           <select
             className="input"
-            style={{ width: 'auto', minWidth: '185px' }}
+            style={{ width: 'auto', minWidth: '150px' }}
             value={filterBot}
             onChange={(e) => setFilterBot(e.target.value)}
           >
@@ -164,7 +164,7 @@ export default function StudentsPage() {
 
           <select
             className="input"
-            style={{ width: 'auto', minWidth: '200px' }}
+            style={{ width: 'auto', minWidth: '170px' }}
             value={selectedGroupFilter}
             onChange={(e) => setSelectedGroupFilter(e.target.value)}
           >

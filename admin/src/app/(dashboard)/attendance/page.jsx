@@ -726,6 +726,20 @@ export default function AttendancePage() {
                                 </button>
                               </div>
                             )}
+                            {editingId !== record.id && (
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                style={{ padding: '4px 10px', fontSize: '0.78rem' }}
+                                onClick={() => {
+                                  setEditingId(record.id);
+                                  setEditStatus(record.status);
+                                  setEditLateHours(record.late_hours?.toString() || '1');
+                                }}
+                              >
+                                Tahrirlash
+                              </button>
+                            )}
                           </td>
                         )}
                       </tr>

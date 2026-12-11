@@ -20,9 +20,9 @@
 
 .searchWrapper {
   position: relative;
-  flex: 1;
-  min-width: 220px;
-  max-width: 400px;
+  flex: 1 1 200px;
+  min-width: 180px;
+  max-width: 280px;
 }
 
 .searchIcon {
@@ -35,7 +35,7 @@
 }
 
 .searchWrapper input {
-  padding-left: 40px;
+  padding-left: 38px !important;
 }
 
 .tableCard {
@@ -53,15 +53,18 @@
 }
 
 .table th, .table td {
-  padding: 16px;
+  padding: 11px 10px;
   text-align: left;
   border-bottom: 1px solid var(--border);
+  font-size: 0.84rem;
 }
 
 .table th {
   color: var(--text-muted);
-  font-weight: 500;
+  font-weight: 600;
+  font-size: 0.76rem;
   background: var(--bg-sidebar);
+  white-space: nowrap;
 }
 
 .statusBadge {

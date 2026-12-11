@@ -505,7 +505,7 @@
 
 .timetableAddBtn {
   width: 100%;
-  padding: 10px;
+  padding: 10px 8px;
   border: 1px dashed var(--border);
   background: none;
   border-radius: 8px;
@@ -516,7 +516,8 @@
   justify-content: center;
   gap: 6px;
   font-weight: 500;
-  font-size: 0.85rem;
+  font-size: 0.82rem;
+  white-space: nowrap;
   transition: all 0.2s;
   margin-top: auto;
 }

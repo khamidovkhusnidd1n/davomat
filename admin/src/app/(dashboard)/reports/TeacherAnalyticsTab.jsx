@@ -212,7 +212,7 @@ export default function TeacherAnalyticsTab() {
         </div>
         <select
           className="input"
-          style={{ width: 'auto', minWidth: '130px' }}
+          style={{ width: 'auto', minWidth: '115px' }}
           value={academicYear}
           onChange={(e) => setAcademicYear(e.target.value)}
         >
@@ -221,11 +221,11 @@ export default function TeacherAnalyticsTab() {
           <option value="2026-2027">2026-2027</option>
           <option value="2027-2028">2027-2028</option>
         </select>
-        <select className="input" style={{ width: 'auto', minWidth: '170px' }} value={filterSubject} onChange={(e) => setFilterSubject(e.target.value)}>
+        <select className="input" style={{ width: 'auto', minWidth: '145px' }} value={filterSubject} onChange={(e) => setFilterSubject(e.target.value)}>
           <option value="all">Barcha fanlar</option>
           {uniqueSubjects.map((s) => <option key={s} value={s}>{s}</option>)}
         </select>
-        <select className="input" style={{ width: 'auto', minWidth: '170px' }} value={filterGroup} onChange={(e) => setFilterGroup(e.target.value)}>
+        <select className="input" style={{ width: 'auto', minWidth: '145px' }} value={filterGroup} onChange={(e) => setFilterGroup(e.target.value)}>
           <option value="all">Barcha guruhlar</option>
           {uniqueGroups.map((g) => <option key={g} value={g}>{g}</option>)}
         </select>

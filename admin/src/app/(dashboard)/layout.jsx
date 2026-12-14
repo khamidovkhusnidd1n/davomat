@@ -92,6 +92,7 @@ export default function DashboardLayout({ children }) {
       case 'groups': return 'Guruhlar';
       case 'schedules': return 'Jadval';
       case 'lessons': return 'Darslar';
+      case 'online-lessons': return 'Onlayn darslar';
       case 'attendance': return 'Davomat';
       case 'reports': return 'Hisobotlar';
       case 'settings': return 'Sozlamalar';

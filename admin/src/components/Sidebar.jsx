@@ -19,7 +19,8 @@ import {
   LogOut,
   UserCheck,
   Shield,
-  TrendingUp
+  TrendingUp,
+  Video
 } from 'lucide-react';
 import styles from './Sidebar.module.css';
 
@@ -31,6 +32,7 @@ const menuItems = [
   { name: 'Guruhlar', path: '/groups', icon: BookOpen },
   { name: 'Jadval', path: '/schedules', icon: CalendarDays },
   { name: 'Darslar', path: '/lessons', icon: CalendarClock },
+  { name: 'Onlayn darslar', path: '/online-lessons', icon: Video },
   { name: 'Davomat', path: '/attendance', icon: ClipboardCheck },
   { name: 'Hisobotlar', path: '/reports', icon: BarChart3 },
   { name: 'Kurs Monitoring', path: '/courses', icon: TrendingUp },

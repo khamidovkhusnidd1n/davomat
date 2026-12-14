@@ -11,6 +11,9 @@ export default function GroupModal({ isOpen, onClose, group, nazoratchis, monito
     education_type: 'qayta_tayyorlov',
     nazoratchi_id: '',
     monitor_id: '',
+    telegram_chat_id: '',
+    videochat_enabled: false,
+    videochat_min_pct: 70,
   });
   const [loading, setLoading] = useState(false);
 
@@ -24,9 +27,21 @@ export default function GroupModal({ isOpen, onClose, group, nazoratchis, monito
           education_type: group.education_type || 'qayta_tayyorlov',
           nazoratchi_id: group.nazoratchi_id || '',
           monitor_id: group.monitor_id || '',
+          telegram_chat_id: group.telegram_chat_id ? String(group.telegram_chat_id) : '',
+          videochat_enabled: Boolean(group.videochat_enabled),
+          videochat_min_pct: group.videochat_min_pct ?? 70,
         });
       } else {
-        setFormData({ name: '', course_name: '', education_type: 'qayta_tayyorlov', nazoratchi_id: '', monitor_id: '' });
+        setFormData({
+          name: '',
+          course_name: '',
+          education_type: 'qayta_tayyorlov',
+          nazoratchi_id: '',
+          monitor_id: '',
+          telegram_chat_id: '',
+          videochat_enabled: false,
+          videochat_min_pct: 70,
+        });
       }
     }
   }, [isOpen, group]);
@@ -38,6 +53,12 @@ export default function GroupModal({ isOpen, onClose, group, nazoratchis, monito
     if (!trimmedName) return alert('Guruh nomi kiritilishi shart');
     if (!trimmedCourse) return alert('Kurs nomi kiritilishi shart');
 
+    const rawChatId = String(formData.telegram_chat_id || '').trim();
+    if (rawChatId && !/^-?\d+$/.test(rawChatId)) {
+      return alert("Telegram Guruh ID faqat raqamlardan iborat bo'lishi kerak (masalan: -1001234567890)");
+    }
+    const minPct = Math.max(1, Math.min(100, parseInt(formData.videochat_min_pct, 10) || 70));
+
     setLoading(true);
 
     try {
@@ -45,7 +66,7 @@ export default function GroupModal({ isOpen, onClose, group, nazoratchis, monito
         throw new Error('Tashkilot aniqlanmadi');
       }
 
-      const payload = {
+      const basePayload = {
         name: trimmedName,
         course_name: trimmedCourse,
         education_type: formData.education_type,
@@ -53,16 +74,27 @@ export default function GroupModal({ isOpen, onClose, group, nazoratchis, monito
         monitor_id: formData.monitor_id || null,
       };
       if (organizationId) {
-        payload.organization_id = organizationId;
+        basePayload.organization_id = organizationId;
       }
 
-      let error;
-      if (isEdit) {
-        const { error: err } = await supabase.from('groups').update(payload).eq('id', formData.id);
-        error = err;
-      } else {
-        const { error: err } = await supabase.from('groups').insert(payload);
-        error = err;
+      const fullPayload = {
+        ...basePayload,
+        telegram_chat_id: rawChatId ? Number(rawChatId) : null,
+        videochat_enabled: Boolean(formData.videochat_enabled),
+        videochat_min_pct: minPct,
+      };
+
+      const runSave = async (payload) => {
+        if (isEdit) {
+          return await supabase.from('groups').update(payload).eq('id', formData.id);
+        }
+        return await supabase.from('groups').insert(payload);
+      };
+
+      let { error } = await runSave(fullPayload);
+      if (error && (error.code === '42703' || String(error.message || '').includes('telegram_chat_id'))) {
+        const fb = await runSave(basePayload);
+        error = fb.error;
       }
 
       if (error) throw error;
@@ -155,6 +187,43 @@ export default function GroupModal({ isOpen, onClose, group, nazoratchis, monito
               <option key={m.id} value={m.id}>{m.full_name}</option>
             ))}
           </select>
+        </div>
+
+        <div style={{ borderTop: '1px solid var(--border)', paddingTop: '12px', marginTop: '4px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          <div className="form-group">
+            <label>Telegram Guruh ID (Videochat uchun)</label>
+            <input
+              type="text"
+              className="input"
+              placeholder="-1001234567890"
+              value={formData.telegram_chat_id}
+              onChange={e => setFormData({ ...formData, telegram_chat_id: e.target.value })}
+            />
+          </div>
+          <div style={{ display: 'flex', gap: '12px', alignItems: 'center', flexWrap: 'wrap' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontSize: '0.9rem' }}>
+              <input
+                type="checkbox"
+                checked={formData.videochat_enabled}
+                onChange={e => setFormData({ ...formData, videochat_enabled: e.target.checked })}
+              />
+              Videochat kuzatuvini yoqish
+            </label>
+            {formData.videochat_enabled && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginLeft: 'auto' }}>
+                <span style={{ fontSize: '0.82rem', color: 'var(--text-secondary)' }}>Min %:</span>
+                <input
+                  type="number"
+                  min="1"
+                  max="100"
+                  className="input"
+                  style={{ width: '74px', padding: '6px 8px' }}
+                  value={formData.videochat_min_pct}
+                  onChange={e => setFormData({ ...formData, videochat_min_pct: e.target.value })}
+                />
+              </div>
+            )}
+          </div>
         </div>
       </form>
     </Modal>

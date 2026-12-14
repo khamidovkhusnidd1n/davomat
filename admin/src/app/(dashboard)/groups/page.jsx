@@ -42,25 +42,56 @@ export default function GroupsPage() {
         }
       }
       
+      const fetchGroupsSafe = async () => {
+        try {
+          return await fetchAllRows(() =>
+            supabase
+              .from('groups')
+              .select(`
+                id,
+                name,
+                course_name,
+                education_type,
+                status,
+                nazoratchi_id,
+                monitor_id,
+                telegram_chat_id,
+                videochat_enabled,
+                videochat_min_pct,
+                created_at,
+                nazoratchi:users!groups_nazoratchi_id_fkey(full_name),
+                monitor:users!groups_monitor_id_fkey(full_name),
+                students(count)
+              `)
+              .order('id', { ascending: true })
+          );
+        } catch (err) {
+          if (err?.code === '42703' || String(err?.message || '').includes('telegram_chat_id')) {
+            return await fetchAllRows(() =>
+              supabase
+                .from('groups')
+                .select(`
+                  id,
+                  name,
+                  course_name,
+                  education_type,
+                  status,
+                  nazoratchi_id,
+                  monitor_id,
+                  created_at,
+                  nazoratchi:users!groups_nazoratchi_id_fkey(full_name),
+                  monitor:users!groups_monitor_id_fkey(full_name),
+                  students(count)
+                `)
+                .order('id', { ascending: true })
+            );
+          }
+          throw err;
+        }
+      };
+
       const [groupsList, nazoratchisList, monitorsList] = await Promise.all([
-        fetchAllRows(() =>
-          supabase
-            .from('groups')
-            .select(`
-              id,
-              name,
-              course_name,
-              education_type,
-              status,
-              nazoratchi_id,
-              monitor_id,
-              created_at,
-              nazoratchi:users!groups_nazoratchi_id_fkey(full_name),
-              monitor:users!groups_monitor_id_fkey(full_name),
-              students(count)
-            `)
-            .order('id', { ascending: true })
-        ),
+        fetchGroupsSafe(),
         fetchAllRows(() =>
           supabase.from('users').select('id, full_name').eq('role', 'nazoratchi').order('id', { ascending: true })
         ),

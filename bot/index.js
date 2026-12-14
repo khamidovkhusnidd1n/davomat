@@ -117,6 +117,18 @@ function isLessonCancelledOrNotHeld(lesson) {
   return lesson?.status === 'cancelled' || lesson?.status === 'not_held';
 }
 
+function getAcademicYearForDate(dateStr) {
+  const match = String(dateStr || '').trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!match) {
+    const todayStr = getTashkentTime().dateStr;
+    const [y, m] = todayStr.split('-').map(Number);
+    return m >= 9 ? `${y}-${y + 1}` : `${y - 1}-${y}`;
+  }
+  const y = parseInt(match[1], 10);
+  const m = parseInt(match[2], 10);
+  return m >= 9 ? `${y}-${y + 1}` : `${y - 1}-${y}`;
+}
+
 function getIsoDayOfWeek(dateStr) {
   if (!dateStr) return NaN;
   const parts = String(dateStr).trim().split('-').map(Number);
@@ -722,7 +734,7 @@ bot.hears('📅 Mening davomatim', async (ctx) => {
     if (!user) return ctx.reply("Siz tizimga kirmagansiz. /start orqali raqamingizni yuboring.");
 
     const student = await getActiveStudentRecord(user.id);
-    if (!student) return ctx.reply("Siz talabalar ro'yxatida yo'qsiz.");
+    if (!student) return ctx.reply("Siz tinglovchilar ro'yxatida yo'qsiz.");
 
     const attendances = await fetchAllRows(() =>
       supabase
@@ -1061,6 +1073,111 @@ cron.schedule('0 13 * * *', async () => {
     }
   } catch (err) {
     console.error('Daily 13:00 report cron error:', err);
+  }
+}, { timezone: 'Asia/Tashkent' });
+
+// Evening Management Summary at 18:15 (Asia/Tashkent)
+cron.schedule('15 18 * * *', async () => {
+  try {
+    const todayStr = getTashkentTime().dateStr;
+
+    let { data: rawLessons, error: lErr } = await supabase
+      .from('lessons')
+      .select('id, group_id, title, status, groups!inner(organization_id, name, status)')
+      .eq('lesson_date', todayStr)
+      .neq('groups.status', 'archived');
+    if (lErr && lErr.code === '42703') {
+      const fb = await supabase
+        .from('lessons')
+        .select('id, group_id, title, groups!inner(organization_id, name, status)')
+        .eq('lesson_date', todayStr)
+        .neq('groups.status', 'archived');
+      rawLessons = fb.data;
+      lErr = fb.error;
+    }
+    if (lErr) throw lErr;
+    const allLessons = rawLessons || [];
+    if (allLessons.length === 0) return;
+
+    const attendance = await fetchAllRows(() =>
+      supabase
+        .from('attendance')
+        .select('lesson_id, status, lessons!inner(lesson_date)')
+        .eq('lessons.lesson_date', todayStr)
+        .order('id', { ascending: true })
+    );
+
+    const attendedLessonIds = new Set(attendance.map((a) => a.lesson_id).filter(Boolean));
+    const orgStats = new Map();
+
+    for (const les of allLessons) {
+      const orgId = les.groups?.organization_id;
+      if (!orgId) continue;
+      if (!orgStats.has(orgId)) {
+        orgStats.set(orgId, {
+          activeCount: 0,
+          cancelledCount: 0,
+          attendedCount: 0,
+          missingGroups: new Set(),
+          lessonIds: new Set(),
+          present: 0,
+          absent: 0,
+        });
+      }
+      const stat = orgStats.get(orgId);
+      if (isLessonCancelledOrNotHeld(les)) {
+        stat.cancelledCount++;
+      } else {
+        stat.activeCount++;
+        stat.lessonIds.add(les.id);
+        if (attendedLessonIds.has(les.id)) {
+          stat.attendedCount++;
+        } else if (les.groups?.name) {
+          stat.missingGroups.add(les.groups.name);
+        }
+      }
+    }
+
+    for (const a of attendance) {
+      for (const stat of orgStats.values()) {
+        if (stat.lessonIds.has(a.lesson_id)) {
+          if (a.status === 'present' || a.status === 'late') stat.present++;
+          else stat.absent++;
+          break;
+        }
+      }
+    }
+
+    const { data: managers } = await supabase
+      .from('users')
+      .select('telegram_id, organization_id')
+      .in('role', ['sysadmin', 'admin', 'academic', 'director'])
+      .not('telegram_id', 'is', null);
+
+    if (!managers || managers.length === 0) return;
+
+    for (const m of managers) {
+      const stat = orgStats.get(m.organization_id);
+      if (!stat) continue;
+      const missingList = Array.from(stat.missingGroups).slice(0, 8);
+      const missingText = missingList.length > 0
+        ? `\n⚠️ <b>Davomat olinmagan guruhlar:</b> ${missingList.map(escapeHtml).join(', ')}${stat.missingGroups.size > 8 ? '...' : ''}`
+        : '\n✅ Barcha faol darslarda davomat olingan.';
+
+      const summaryText =
+        `📈 <b>Kechki Svodka (${escapeHtml(formatUzDayMonth(todayStr))})</b>\n\n` +
+        `📚 Faol darslar: <b>${stat.activeCount}</b> ta (Davomat olindi: <b>${stat.attendedCount}</b> ta)\n` +
+        `🚫 Bekor qilingan / O'tkazilmagan: <b>${stat.cancelledCount}</b> ta\n` +
+        `🟢 Kelganlar: <b>${stat.present}</b> | 🔴 Kelmaganlar: <b>${stat.absent}</b>` +
+        missingText;
+
+      try {
+        await bot.telegram.sendMessage(m.telegram_id, summaryText, { parse_mode: 'HTML' });
+      } catch (e) {}
+      await sleep(40);
+    }
+  } catch (err) {
+    console.error('Evening 18:15 summary cron error:', err);
   }
 }, { timezone: 'Asia/Tashkent' });
 
@@ -1404,6 +1521,11 @@ bot.hears('📅 Mening darslarim', async (ctx) => {
         type: 'existing',
         lessonId: les.id,
         groupId: les.group_id,
+        startTime: les.start_time || null,
+        endTime: les.end_time || null,
+        teacherId: les.teacher_id || null,
+        subjectId: les.subject_id || null,
+        paraCount: les.para_count ?? null,
         title: les.title || `${les.groups?.name || 'Dars'}${timeSuffix}`,
         displayName: `🏫 ${les.groups?.name || 'Guruh'}: ${les.title || timeSuffix.trim() || 'Dars'}`,
       });
@@ -1449,14 +1571,120 @@ bot.hears('📅 Mening darslarim', async (ctx) => {
 
     ctx.session.todayLessons = options;
 
-    const buttons = options.map((opt, idx) => [
-      Markup.button.callback(opt.displayName, `start_lesson_opt:${idx}`),
-    ]);
+    const buttons = [];
+    options.forEach((opt, idx) => {
+      buttons.push([Markup.button.callback(opt.displayName, `start_lesson_opt:${idx}`)]);
+      buttons.push([
+        Markup.button.callback('🚫 Bekor qilindi', `cancel_lesson_opt:${idx}:cancelled`),
+        Markup.button.callback("❌ O'tkazilmadi", `cancel_lesson_opt:${idx}:not_held`),
+      ]);
+    });
 
-    await ctx.reply('Bugungi darslaringiz. Davomatni boshlash uchun darsni tanlang:', Markup.inlineKeyboard(buttons));
+    await ctx.reply(
+      "Bugungi darslaringiz. Davomatni boshlash uchun darsni tanlang yoki o'qituvchi kelmasa holatini belgilang:",
+      Markup.inlineKeyboard(buttons)
+    );
   } catch (e) {
     console.error('Mening darslarim error:', e);
     await ctx.reply('Xatolik yuz berdi.').catch(() => {});
+  }
+});
+
+bot.action(/cancel_lesson_opt:(\d+):(cancelled|not_held)/, async (ctx) => {
+  try {
+    const user = await getUserByTgId(ctx.from.id);
+    if (!user) return ctx.answerCbQuery("Tizimga kiring.", { show_alert: true });
+
+    const idx = parseInt(ctx.match[1], 10);
+    const nextStatus = ctx.match[2];
+    const options = ctx.session.todayLessons;
+    if (!options || !options[idx]) {
+      return ctx.answerCbQuery("Dars topilmadi, iltimos 📅 Mening darslarim ni qayta oching.", { show_alert: true });
+    }
+
+    const opt = options[idx];
+    const { data: grp, error: gErr } = await supabase
+      .from('groups')
+      .select('id, organization_id, nazoratchi_id, monitor_id')
+      .eq('id', opt.groupId)
+      .maybeSingle();
+
+    if (gErr || !canManageGroupAttendance(user, grp)) {
+      return ctx.answerCbQuery("Sizda bu guruh darsi holatini o'zgartirish huquqi yo'q.", { show_alert: true });
+    }
+
+    const todayStr = getTashkentTime().dateStr;
+    let lessonId = opt.lessonId;
+    if (opt.type === 'schedule' || !lessonId) {
+      lessonId = await getOrCreateLessonForDate({
+        groupId: opt.groupId,
+        title: opt.title,
+        scheduleId: opt.scheduleId || null,
+        lessonDate: todayStr,
+        startTime: opt.startTime || null,
+        endTime: opt.endTime || null,
+        teacherId: opt.teacherId || null,
+        subjectId: opt.subjectId || null,
+        lessonType: opt.lessonType || 'practice',
+        paraCount: opt.paraCount ?? null,
+        createdBy: user.id,
+      });
+    }
+
+    const totalParas = Math.max(
+      1,
+      Math.round(calculateAcademicHours(opt.startTime, opt.endTime, 2, opt.paraCount, 0) / 2)
+    );
+    const reasonText = nextStatus === 'cancelled'
+      ? 'Bot orqali bekor qilindi'
+      : "Bot orqali o'tkazilmadi deb belgilandi";
+
+    const { error: updErr } = await supabase
+      .from('lessons')
+      .update({
+        status: nextStatus,
+        cancelled_paras: totalParas,
+        para_count: totalParas,
+        status_reason: reasonText,
+        status_updated_by: user.id,
+        status_updated_at: new Date().toISOString(),
+      })
+      .eq('id', lessonId);
+
+    if (updErr) {
+      if (updErr.code === '42703') {
+        await ctx.answerCbQuery("Bazadagi dars holati migratsiyasi hali bajarilmagan.", { show_alert: true });
+        return;
+      }
+      throw updErr;
+    }
+
+    if (opt.teacherId && grp?.organization_id) {
+      const { error: rpcErr } = await supabase.rpc('sync_lesson_workload_tx', {
+        p_lesson_id: lessonId,
+        p_org_id: grp.organization_id,
+        p_teacher_id: opt.teacherId,
+        p_subject_id: opt.subjectId || null,
+        p_academic_year: getAcademicYearForDate(todayStr),
+        p_expected_hours: 0,
+        p_para_count: totalParas,
+        p_reason: reasonText,
+        p_performed_by: user.id,
+      });
+      if (rpcErr && rpcErr.code !== '42883' && rpcErr.code !== 'PGRST202') {
+        console.warn('Bot sync_lesson_workload_tx warning:', rpcErr.message);
+      }
+    }
+
+    const label = nextStatus === 'cancelled' ? '🚫 Bekor qilindi' : "❌ O'tkazilmadi";
+    await ctx.answerCbQuery(`${label} saqlandi`);
+    await ctx.reply(
+      `${label}: <b>${escapeHtml(opt.title)}</b>\nO'qituvchi yuklamasidan ushbu dars uchun soat chegirilmaydi.`,
+      { parse_mode: 'HTML' }
+    );
+  } catch (err) {
+    console.error('cancel_lesson_opt error:', err);
+    await ctx.answerCbQuery('Xatolik yuz berdi', { show_alert: true }).catch(() => {});
   }
 });
 
@@ -1838,7 +2066,7 @@ async function startAttendanceWizard(ctx, groupId, lessonId, title) {
   );
 
   if (!students || students.length === 0) {
-    return ctx.reply('Ushbu guruhda faol talabalar topilmadi.');
+    return ctx.reply('Ushbu guruhda faol tinglovchilar topilmadi.');
   }
 
   const existingAtt = await fetchAllRows(() =>
